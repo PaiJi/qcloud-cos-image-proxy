@@ -14,7 +14,9 @@ FROM base AS runner
 WORKDIR /app
 
 RUN addgroup --system --gid 1001 nodejs && \
-    adduser --system --uid 1001 hono
+    adduser --system --uid 1001 hono && \
+    mkdir -p /data/cache && \
+    chown -R hono:nodejs /data/cache
 
 COPY --from=deps --chown=hono:nodejs /app/node_modules ./node_modules
 COPY --chown=hono:nodejs package.json ./

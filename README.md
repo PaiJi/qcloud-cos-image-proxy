@@ -30,6 +30,45 @@ docker run -d \
   paiji/qcloud-cos-image-proxy:latest
 ```
 
+### Docker Compose 部署
+
+```yaml
+services:
+  cos-image-proxy:
+    image: paiji/qcloud-cos-image-proxy:latest
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+      # 可选：仅本机回环暴露 Prometheus /metrics
+      - "127.0.0.1:9091:9091"
+    environment:
+      - TZ=Asia/Shanghai
+      - BUCKET_URL=your-bucket-name.cos.region.myqcloud.com
+      - COS_SECRET_ID=${COS_SECRET_ID}
+      - COS_SECRET_KEY=${COS_SECRET_KEY}
+      - DEFAULT_FORMAT=webp
+      - DEFAULT_QUALITY=85
+      - CACHE_DIR=/data/cache
+      - CACHE_MAX_SIZE_MB=2048
+      - METRICS_PORT=9091
+    volumes:
+      - cos_image_cache:/data/cache
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+volumes:
+  cos_image_cache:
+```
+
+启动命令：
+
+```bash
+docker compose up -d
+```
+
 ### 环境变量说明
 
 | 变量 | 必填 | 默认值 | 说明 |

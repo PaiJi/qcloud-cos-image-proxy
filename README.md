@@ -1,36 +1,56 @@
+<div align="center">
+
 # Qcloud COS Image Proxy
 
-![Docker Image Size (latest by date)](https://img.shields.io/docker/image-size/paiji/qcloud-cos-image-proxy/latest)
-![Docker Pulls](https://img.shields.io/docker/pulls/paiji/qcloud-cos-image-proxy)
-![Docker Stars](https://img.shields.io/docker/stars/paiji/qcloud-cos-image-proxy)
-[![DockerHub Publish](https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/docker-publish.yml)
+一个使用 `Hono` 来反代 腾讯云对象存储(COS) 且重写图片处理参数的轻量代理！
 
-一个使用 `Hono` 来反代 腾讯云对象存储(COS) 且重写图片处理参数的轻量工具。
+<p>
+  <a href="https://github.com/PaiJi/qcloud-cos-image-proxy/tags"><img src="https://img.shields.io/github/v/tag/PaiJi/qcloud-cos-image-proxy?label=version&color=2563eb" alt="Version" /></a>
+  <a href="https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/ci.yml"><img src="https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/docker-publish.yml"><img src="https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/docker-publish.yml/badge.svg" alt="DockerHub Publish" /></a>
+  <a href="https://github.com/PaiJi/qcloud-cos-image-proxy/blob/main/LICENSE"><img src="https://img.shields.io/github/license/PaiJi/qcloud-cos-image-proxy" alt="License" /></a>
+</p>
 
-## 好处都有啥
+<p>
+  <a href="https://hub.docker.com/r/paiji/qcloud-cos-image-proxy"><img src="https://img.shields.io/docker/image-size/paiji/qcloud-cos-image-proxy/latest?logo=docker&logoColor=white" alt="Docker Image Size" /></a>
+  <a href="https://hub.docker.com/r/paiji/qcloud-cos-image-proxy"><img src="https://img.shields.io/docker/pulls/paiji/qcloud-cos-image-proxy?logo=docker&logoColor=white" alt="Docker Pulls" /></a>
+  <a href="https://hub.docker.com/r/paiji/qcloud-cos-image-proxy"><img src="https://img.shields.io/docker/stars/paiji/qcloud-cos-image-proxy?logo=docker&logoColor=white" alt="Docker Stars" /></a>
+</p>
 
-- 利用腾讯云 同地域 CVM、轻量云、COS [内网传输](https://cloud.tencent.com/document/product/436/56556)免回源费用，节约成本
-- 猴子也能看懂的图片处理参数
+</div>
+
+## 核心特性
+
+- **内网免回源**：利用腾讯云同地域 CVM、轻量云与 COS [内网传输](https://cloud.tencent.com/document/product/436/56556)免回源费用，节约带宽成本。
+- **猴子也能看懂的图片处理参数:**用 `?w=300&h=200&q=85&f=webp` 替代冗长的 `imageMogr2/...` 语法。
+
+- **COS 优先 + 本地 `sharp` 兜底**：如果 COS 处理失败，自动使用本地 `sharp` 兜底压缩，防止流量和带宽爆炸！
+- **本地磁盘持久化缓存**：自动缓存 COS 与 `sharp` 处理后的图片，命中直接返回并支持 `If-None-Match` → `304`；支持挂载持久卷跨重启保留，超出容量按 LRU 自动淘汰。
+
+- **可观测性开箱即用**：输出结构化日志（适配 VictoriaLogs / Loki）、可选Prometheus `/metrics` 指标以及 Sentry 集成。
 
 ## Docker 部署
+
+### Docker Run
 
 ```bash
 docker pull paiji/qcloud-cos-image-proxy:latest
 
 docker run -d \
   --name qcloud-cos-image-proxy \
+  --restart unless-stopped \
   -p 3000:3000 \
   -e BUCKET_URL=your-bucket-name.cos.region.myqcloud.com \
   -e COS_SECRET_ID=your-cos-secret-id \
   -e COS_SECRET_KEY=your-cos-secret-key \
-  -e SENTRY_DSN=your-sentry-dsn \
   -e DEFAULT_FORMAT=webp \
-  -e ALLOW_PAID_FEATURES=true \
-  -e PORT=3000 \
+  -e DEFAULT_QUALITY=85 \
+  -e CACHE_DIR=/data/cache \
+  -v cos_image_cache:/data/cache \
   paiji/qcloud-cos-image-proxy:latest
 ```
 
-### Docker Compose 部署
+### Docker Compose
 
 ```yaml
 services:
@@ -71,103 +91,65 @@ docker compose up -d
 
 ### 环境变量说明
 
-| 变量 | 必填 | 默认值 | 说明 |
-| --- | --- | --- | --- |
-| `BUCKET_URL` | 是 | - | COS 存储桶域名（仅主机名，不含 `https://`） |
-| `COS_SECRET_ID` | 是 | - | 腾讯云 COS SecretId（建议仅授予目标桶只读 `GetObject` 权限） |
-| `COS_SECRET_KEY` | 是 | - | 腾讯云 COS SecretKey |
-| `DEFAULT_FORMAT` | 否 | - | 默认输出图片格式（Docker 镜像默认为 `webp`） |
-| `DEFAULT_QUALITY` | 否 | - | 默认压缩质量 `0`–`100`（Docker 镜像默认为 `85`，同时作用于 COS 质量参数与本地兜底压缩） |
-| `ALLOW_PAID_FEATURES` | 否 | `true` | 设为 `false` 时禁用付费功能（`q=auto` 极智压缩及 `avif`/`heif`/`heic`/`tif`/`tiff`/`bmp` 等格式），仅允许免费基础格式 `jpg`/`jpeg`/`png`/`gif`/`webp` |
-| `ENABLE_LOCAL_FALLBACK` | 否 | `true` | 是否启用本地 `sharp` 兜底压缩（仅当 COS 返回格式未生效或体积超过阈值时触发；响应头 `X-Image-Processor` 可区分 `cos` 与 `sharp-fallback`） |
-| `FALLBACK_SIZE_THRESHOLD_MB` | 否 | `2` | 触发本地兜底压缩的响应体积阈值（MB） |
-| `FALLBACK_MAX_INPUT_MB` | 否 | `50` | 本地兜底允许拉取的最大原图体积（MB），超过直接返回 `413` 防止撑爆内存 |
-| `FALLBACK_MAX_CONCURRENCY` | 否 | `4` | 本地兜底压缩的最大并发任务数（`1`–`64`） |
-| `ENABLE_DISK_CACHE` | 否 | `true` | 是否启用本地磁盘 LRU + TTL 缓存（响应头 `X-Image-Cache` 标识 `HIT`/`MISS`/`BYPASS`） |
-| `CACHE_DIR` | 否 | `/tmp/cos-image-cache` | 本地磁盘缓存目录（Docker 生产建议挂载持久卷） |
-| `CACHE_MAX_SIZE_MB` | 否 | `2048` | 本地磁盘缓存最大容量（MB），超出后按 LRU 自动淘汰 |
-| `CACHE_TTL_HOURS` | 否 | `168` | 缓存过期时间（小时，默认 7 天） |
-| `CACHE_MAX_ENTRY_MB` | 否 | `10` | 允许写入缓存的单张图片体积上限（MB） |
-| `LOG_LEVEL` | 否 | `info` | Pino 结构化 JSON 日志级别（`debug`/`info`/`warn`/`error`），兼容 VictoriaLogs / Loki |
-| `METRICS_PORT` | 否 | - | 可选独立 Prometheus `/metrics` 端口（如 `9091`），建议仅映射至 `127.0.0.1` 供 VictoriaMetrics / Prometheus 内网抓取 |
-| `PORT` | 否 | `3000` | 服务监听端口 |
-| `SENTRY_DSN` | 否 | - | Sentry DSN |
+| 变量                         | 必填 | 默认值                 | 说明                                                                                                                                                  |
+| ---------------------------- | ---- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BUCKET_URL`                 | 是   | -                      | COS 存储桶域名（仅主机名，不含 `https://`）                                                                                                           |
+| `COS_SECRET_ID`              | 是   | -                      | 腾讯云 COS SecretId（建议仅授予目标桶只读 `GetObject` 权限）                                                                                          |
+| `COS_SECRET_KEY`             | 是   | -                      | 腾讯云 COS SecretKey                                                                                                                                  |
+| `DEFAULT_FORMAT`             | 否   | -                      | 默认输出图片格式（Docker 镜像默认为 `webp`）                                                                                                          |
+| `DEFAULT_QUALITY`            | 否   | -                      | 默认压缩质量 `0`–`100`（Docker 镜像默认为 `85`，同时作用于 COS 质量参数与本地兜底压缩）                                                               |
+| `ALLOW_PAID_FEATURES`        | 否   | `true`                 | 设为 `false` 时禁用付费功能（`q=auto` 极智压缩及 `avif`/`heif`/`heic`/`tif`/`tiff`/`bmp` 等格式），仅允许免费基础格式 `jpg`/`jpeg`/`png`/`gif`/`webp` |
+| `ENABLE_LOCAL_FALLBACK`      | 否   | `true`                 | 是否启用本地 `sharp` 兜底压缩（仅当 COS 返回格式未生效或体积超过阈值时触发）                                                                          |
+| `FALLBACK_SIZE_THRESHOLD_MB` | 否   | `2`                    | 触发本地兜底压缩的响应体积阈值（MB）                                                                                                                  |
+| `FALLBACK_MAX_INPUT_MB`      | 否   | `50`                   | 本地兜底允许拉取的最大原图体积（MB），超过直接返回 `413` 防止撑爆内存                                                                                 |
+| `FALLBACK_MAX_CONCURRENCY`   | 否   | `4`                    | 本地兜底压缩的最大并发任务数（`1`–`64`，排队满时返回 `503`）                                                                                          |
+| `ENABLE_DISK_CACHE`          | 否   | `true`                 | 是否启用本地磁盘 LRU + TTL 缓存                                                                                                                       |
+| `CACHE_DIR`                  | 否   | `/tmp/cos-image-cache` | 本地磁盘缓存目录（Docker 生产建议挂载持久卷至 `/data/cache`）                                                                                         |
+| `CACHE_MAX_SIZE_MB`          | 否   | `2048`                 | 本地磁盘缓存最大容量（MB），超出后按 LRU 自动淘汰                                                                                                     |
+| `CACHE_TTL_HOURS`            | 否   | `168`                  | 缓存过期时间（小时，默认 7 天）                                                                                                                       |
+| `CACHE_MAX_ENTRY_MB`         | 否   | `10`                   | 允许写入缓存的单张图片体积上限（MB）                                                                                                                  |
+| `LOG_LEVEL`                  | 否   | `info`                 | Pino 结构化 JSON 日志级别（`debug`/`info`/`warn`/`error`），兼容 VictoriaLogs / Loki                                                                  |
+| `METRICS_PORT`               | 否   | -                      | 可选独立 Prometheus `/metrics` 端口（如 `9091`），建议仅映射至 `127.0.0.1` 供内网抓取                                                                 |
+| `PORT`                       | 否   | `3000`                 | 服务监听端口                                                                                                                                          |
+| `SENTRY_DSN`                 | 否   | -                      | 可选 Sentry DSN                                                                                                                                       |
 
 ## 使用说明
 
-服务启动后，可以通过以下方式访问图片：
+服务启动后，可以通过以下方式访问图片（不被识别的参数会被忽略，非法参数会返回 `400`）：
 
-- 原图：`http://localhost:3000/path/to/image.jpg`
+- 默认优化：`http://localhost:3000/path/to/image.png`
 - 缩放：`http://localhost:3000/path/to/image.jpg?w=300`
-- 质量压缩：`http://localhost:3000/path/to/image.jpg?q=80`
+- 质量压缩：`http://localhost:3000/path/to/image.jpg?q=85`
 - 格式转换：`http://localhost:3000/path/to/image.jpg?f=webp`
-- 组合参数：`http://localhost:3000/path/to/image.jpg?w=300&q=80&f=webp`
+- 组合参数：`http://localhost:3000/path/to/image.jpg?w=300&h=200&dependOn=width&q=85&f=webp`
 
-### 使用说明
+### URL 参数说明
 
-#### 原图
+| 参数       | 取值范围             | 说明                                                                                                                                           |
+| ---------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `w`        | `1`–`10000`          | 目标宽度（px），对应 COS [缩放文档](https://cloud.tencent.com/document/product/436/113295)                                                     |
+| `h`        | `1`–`10000`          | 目标高度（px）                                                                                                                                 |
+| `dependOn` | `width` \| `height`  | 同时传 `w` 和 `h` 时的等比缩放基准（默认 `height`）                                                                                            |
+| `q`        | `0`–`100` 或 `auto`  | 绝对质量压缩，对应 COS [质量变换文档](https://cloud.tencent.com/document/product/436/113300)；`q=auto` 为极智压缩（付费）                      |
+| `f`        | 允许的图片格式白名单 | 输出格式，对应 COS [格式转换文档](https://cloud.tencent.com/document/product/436/49259)（免费推荐 `webp`/`jpg`，`avif`/`heif` 为付费高级压缩） |
 
-##### 默认行为
+### 调试与可观测性
 
-任何不被本工具识别的参数，都会被忽略，不会传递到上游。
+- **响应头标识**：
+  - `X-Image-Processor`：`cos`（COS 数据万象直出）或 `sharp-fallback`（本地 `sharp` 兜底压缩）
+  - `X-Image-Cache`：`HIT`（命中磁盘缓存）、`MISS`（回源处理）或 `BYPASS`（未启用缓存 / `HEAD` / `Range` 请求）
+- **结构化日志**：输出单行 JSON（含 `msg`、`level`、`request_id`、`method`、`path`、`status`、`duration_ms`、`processor`、`cache_status`、`response_bytes`），可直接对接 Alloy + VictoriaLogs / Loki。
+- **Prometheus 指标**：设置 `METRICS_PORT` 后，在 `http://127.0.0.1:<METRICS_PORT>/metrics` 暴露 Node.js 运行指标及 `image_proxy_requests_total`、`image_proxy_request_duration_seconds`、`image_proxy_fallback_*`、`image_proxy_cache_*` 等业务指标。
 
-#### 缩放
+## 本地开发
 
-[腾讯云文档](https://cloud.tencent.com/document/product/436/113295)
-当前支持 `/thumbnail/<Width>x` 和 `/thumbnail/x<Height>` 以及 `/thumbnail/<Width>x<Height>` `/thumbnail/!<Width>x<Height>r`共 4 种参数。
-
-```bash
-http://localhost:3000/path/to/image.jpg?w=300
-http://localhost:3000/path/to/image.jpg?h=300
-http://localhost:3000/path/to/image.jpg?w=300&h=300
-http://localhost:3000/path/to/image.jpg?w=300&h=300&dependOn=width
-http://localhost:3000/path/to/image.jpg?w=300&h=300&dependOn=height
-```
-
-##### 默认行为
-
-- 如果转换失败，则返回原图
-
-#### 质量压缩
-
-[腾讯云文档](https://cloud.tencent.com/document/product/436/113300)
-当前只支持 `/quality/<Quality>` 绝对质量，不支持相对质量。
-当 `q=auto` 时，实际使用的功能为 极智压缩，请注意在后台开启相关开关，同时此功能为付费功能，请注意账单。
-
-```bash
-http://localhost:3000/path/to/image.jpg?q=80
-http://localhost:3000/path/to/image.jpg?q=auto
-```
-
-##### 默认行为
-
-- 如果转换失败，则返回原图
-- 如果转换后体积比原图还大，直接返回原图
-
-#### 格式转换
-
-[腾讯云文档](https://cloud.tencent.com/document/product/436/49259)
-
-将图片转换为 AVIF、HEIF、TPG、ASTC 等格式时，需要开通 COS 桶的图片高级压缩功能，并且这是付费功能，请注意账单。
-不想付钱的话，就转换为 webp 格式，这个格式的压缩属于 基础图片处理，费用较低。
-
-```bash
-http://localhost:3000/path/to/image.jpg?f=webp
-http://localhost:3000/path/to/image.jpg?f=avif
-http://localhost:3000/path/to/image.jpg?f=jpeg
-```
-
-##### 默认行为
-
-- 无视转换错误，如果转换失败，则返回原图
-
-## 开发
+需要 Node.js 24（见 `.nvmrc`）和 Corepack：
 
 ```bash
 corepack enable
 # 安装依赖
 yarn
-# 开发
+# 开发（原生加载 .env 并监听热重载）
 yarn dev
 # 类型检查
 yarn typecheck
@@ -175,7 +157,7 @@ yarn typecheck
 yarn lint
 # 自动格式化
 yarn format
-# 运行测试
+# 运行单元测试（Node 原生 node --test）
 yarn test
 # 启动
 yarn start

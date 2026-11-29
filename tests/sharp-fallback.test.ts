@@ -5,10 +5,12 @@ import sharp from "sharp";
 import {
   ConcurrencyLimiter,
   compressImageLocally,
+  InputPixelsTooLargeError,
   PayloadTooLargeError,
   QueueFullError,
   RequestAbortedError,
   readBodyWithLimit,
+  Singleflight,
   shouldTriggerLocalFallback,
 } from "#polyfills/sharp-fallback.ts";
 
@@ -34,7 +36,66 @@ describe("shouldTriggerLocalFallback", () => {
     );
   });
 
-  it("triggers when response exceeds size threshold", () => {
+  it("triggers when response exceeds size threshold for lossless or non-target format", () => {
+    assert.deepEqual(
+      shouldTriggerLocalFallback({
+        method: "GET",
+        status: 200,
+        ext: "png",
+        contentTypeHeader: "image/png",
+        contentLengthHeader: String(3 * 1024 * 1024),
+        params: {
+          width: null,
+          height: null,
+          quality: "85",
+          format: "png",
+          dependOn: undefined,
+        },
+        sizeThresholdBytes: 2 * 1024 * 1024,
+      }),
+      { shouldFallback: true, reason: "size-threshold" },
+    );
+
+    assert.deepEqual(
+      shouldTriggerLocalFallback({
+        method: "GET",
+        status: 200,
+        ext: "jpg",
+        contentTypeHeader: "image/jpeg",
+        contentLengthHeader: String(3 * 1024 * 1024),
+        params: {
+          width: null,
+          height: null,
+          quality: "85",
+          format: null,
+          dependOn: undefined,
+        },
+        sizeThresholdBytes: 2 * 1024 * 1024,
+      }),
+      { shouldFallback: true, reason: "size-threshold" },
+    );
+  });
+
+  it("skips size-threshold when COS already returned the target lossy format", () => {
+    assert.deepEqual(
+      shouldTriggerLocalFallback({
+        method: "GET",
+        status: 200,
+        ext: "png",
+        contentTypeHeader: "image/webp",
+        contentLengthHeader: String(3 * 1024 * 1024),
+        params: {
+          width: null,
+          height: null,
+          quality: "85",
+          format: "webp",
+          dependOn: undefined,
+        },
+        sizeThresholdBytes: 2 * 1024 * 1024,
+      }),
+      { shouldFallback: false },
+    );
+
     assert.deepEqual(
       shouldTriggerLocalFallback({
         method: "GET",
@@ -51,7 +112,7 @@ describe("shouldTriggerLocalFallback", () => {
         },
         sizeThresholdBytes: 2 * 1024 * 1024,
       }),
-      { shouldFallback: true, reason: "size-threshold" },
+      { shouldFallback: false },
     );
   });
 
@@ -155,6 +216,62 @@ describe("compressImageLocally", () => {
     );
     assert.equal(webp.contentType, "image/webp");
     assert.ok(webp.buffer.byteLength < png.byteLength);
+    assert.equal(webp.inputWidth, 600);
+    assert.equal(webp.inputHeight, 400);
+  });
+
+  it("throws InputPixelsTooLargeError when input exceeds pixel limit", async () => {
+    const raw = crypto.randomBytes(100 * 100 * 3);
+    const png = await sharp(raw, {
+      raw: { width: 100, height: 100, channels: 3 },
+    })
+      .png()
+      .toBuffer();
+
+    await assert.rejects(
+      () =>
+        compressImageLocally(
+          png,
+          {
+            width: null,
+            height: null,
+            quality: "85",
+            format: "webp",
+            dependOn: undefined,
+          },
+          { defaultQuality: 85, maxInputPixels: 5000 },
+        ),
+      InputPixelsTooLargeError,
+    );
+  });
+});
+
+describe("Singleflight", () => {
+  it("coalesces concurrent calls and supports per-caller abort", async () => {
+    const sf = new Singleflight<string>();
+    let runs = 0;
+    let resolveTask: (v: string) => void = () => {};
+
+    const p1 = sf.run("key-a", () => {
+      runs++;
+      return new Promise<string>((resolve) => {
+        resolveTask = resolve;
+      });
+    });
+
+    const ac = new AbortController();
+    const p2 = sf.run("key-a", async () => "should-not-run", ac.signal);
+    const p3 = sf.run("key-a", async () => "should-not-run");
+
+    assert.equal(sf.has("key-a"), true);
+    ac.abort();
+    await assert.rejects(() => p2, RequestAbortedError);
+
+    resolveTask("shared-result");
+    assert.deepEqual(await p1, { value: "shared-result", coalesced: false });
+    assert.deepEqual(await p3, { value: "shared-result", coalesced: true });
+    assert.equal(runs, 1);
+    assert.equal(sf.size, 0);
   });
 });
 

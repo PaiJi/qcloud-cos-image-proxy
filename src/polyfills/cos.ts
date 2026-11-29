@@ -13,10 +13,12 @@ import {
 import {
   type ConcurrencyLimiter,
   compressImageLocally,
+  InputPixelsTooLargeError,
   PayloadTooLargeError,
   QueueFullError,
   RequestAbortedError,
   readBodyWithLimit,
+  Singleflight,
   shouldTriggerLocalFallback,
 } from "#polyfills/sharp-fallback.ts";
 import type { NodeJSEnv } from "#types/env.ts";
@@ -270,6 +272,43 @@ export type DiskCacheRuntime = {
   maxEntryBytes: number;
 };
 
+type FallbackJobResult = {
+  buffer: Buffer;
+  contentType: string;
+  processor: "sharp-fallback" | "cos";
+  inputBytes: number;
+  inputWidth?: number;
+  inputHeight?: number;
+  bloatPrevented?: boolean;
+  pixelsExceeded?: boolean;
+};
+
+const fallbackSingleflight = new Singleflight<FallbackJobResult>();
+
+function isUpstreamTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === "TimeoutError") return true;
+  const cause = err.cause;
+  if (cause instanceof Error) {
+    if (
+      cause.name === "ConnectTimeoutError" ||
+      cause.name === "HeadersTimeoutError" ||
+      cause.name === "BodyTimeoutError"
+    ) {
+      return true;
+    }
+    const code = (cause as { code?: string }).code;
+    if (
+      code === "UND_ERR_CONNECT_TIMEOUT" ||
+      code === "UND_ERR_HEADERS_TIMEOUT" ||
+      code === "UND_ERR_BODY_TIMEOUT"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function measureCOSCompressionRatio({
   originalUrl,
   bucketUrl,
@@ -430,14 +469,41 @@ export async function fetchCOSObject({
     }
   }
 
-  const response = await fetch(url, {
-    method,
-    headers: requestHeaders,
-    signal: AbortSignal.any([
-      c.req.raw.signal,
-      AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    ]),
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers: requestHeaders,
+      signal: AbortSignal.any([
+        c.req.raw.signal,
+        AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      ]),
+    });
+  } catch (err) {
+    if (c.req.raw.signal.aborted) {
+      return new Response(null, { status: 499 });
+    }
+    const isTimeout = isUpstreamTimeoutError(err);
+    logger.warn(
+      {
+        err,
+        request_id: c.get("requestId"),
+        path: objectKey,
+        timeout: isTimeout,
+      },
+      isTimeout
+        ? "Upstream COS request timed out"
+        : "Upstream COS fetch failed",
+    );
+    return c.json(
+      {
+        message: isTimeout ? "Upstream timeout." : "Upstream error.",
+        requestId: c.get("requestId"),
+        version,
+      },
+      isTimeout ? 504 : 502,
+    );
+  }
 
   if (response.status === 404) {
     await response.body?.cancel();
@@ -524,19 +590,102 @@ export async function fetchCOSObject({
       }
 
       const fallbackStart = performance.now();
-      let inputBytes = 0;
-      let result: { buffer: Buffer; contentType: string };
-      try {
-        result = await fallback.limiter.run(async () => {
+      const upstreamContentType =
+        response.headers.get("content-type") ?? "application/octet-stream";
+      const normalizedUpstreamMime = upstreamContentType
+        .split(";")[0]
+        .trim()
+        .toLowerCase();
+
+      const executeFallbackTask = async (
+        limiterSignal?: AbortSignal,
+      ): Promise<FallbackJobResult> => {
+        return fallback.limiter.run(async () => {
           const inputBuffer = await readBodyWithLimit(
             response.body,
             fallback.maxInputBytes,
           );
-          inputBytes = inputBuffer.byteLength;
-          return compressImageLocally(inputBuffer, params, {
-            defaultQuality: fallback.defaultQuality,
-          });
-        }, c.req.raw.signal);
+          const inputBytes = inputBuffer.byteLength;
+
+          try {
+            const compressed = await compressImageLocally(inputBuffer, params, {
+              defaultQuality: fallback.defaultQuality,
+            });
+
+            // Prevent bloat: if re-encoding made the image larger when the format
+            // didn't change (or triggered by size-threshold), keep the smaller original.
+            if (
+              compressed.buffer.byteLength >= inputBytes &&
+              (reason === "size-threshold" ||
+                normalizedUpstreamMime === compressed.contentType)
+            ) {
+              return {
+                buffer: inputBuffer,
+                contentType: upstreamContentType,
+                processor: "cos",
+                inputBytes,
+                inputWidth: compressed.inputWidth,
+                inputHeight: compressed.inputHeight,
+                bloatPrevented: true,
+              };
+            }
+
+            return {
+              buffer: compressed.buffer,
+              contentType: compressed.contentType,
+              processor: "sharp-fallback",
+              inputBytes,
+              inputWidth: compressed.inputWidth,
+              inputHeight: compressed.inputHeight,
+            };
+          } catch (err) {
+            if (err instanceof InputPixelsTooLargeError) {
+              logger.warn(
+                {
+                  request_id: c.get("requestId"),
+                  path: objectKey,
+                  fallback_reason: reason,
+                  input_bytes: inputBytes,
+                  input_width: err.width,
+                  input_height: err.height,
+                },
+                "Skipped local sharp fallback: image exceeds pixel limit",
+              );
+              return {
+                buffer: inputBuffer,
+                contentType: upstreamContentType,
+                processor: "cos",
+                inputBytes,
+                inputWidth: err.width,
+                inputHeight: err.height,
+                pixelsExceeded: true,
+              };
+            }
+            throw err;
+          }
+        }, limiterSignal);
+      };
+
+      let result: FallbackJobResult;
+      let coalesced = false;
+      try {
+        if (cacheKey) {
+          if (fallbackSingleflight.has(cacheKey)) {
+            await response.body?.cancel();
+          }
+          const sf = await fallbackSingleflight.run(
+            cacheKey,
+            () => executeFallbackTask(),
+            c.req.raw.signal,
+          );
+          result = sf.value;
+          coalesced = sf.coalesced;
+          if (coalesced) {
+            await response.body?.cancel();
+          }
+        } else {
+          result = await executeFallbackTask(c.req.raw.signal);
+        }
       } catch (err) {
         await response.body?.cancel();
         if (err instanceof PayloadTooLargeError) {
@@ -581,29 +730,74 @@ export async function fetchCOSObject({
           fallbackJobsTotal.inc({ reason, outcome: "aborted" });
           return new Response(null, { status: 499 });
         }
+        if (isUpstreamTimeoutError(err)) {
+          fallbackJobsTotal.inc({ reason, outcome: "timeout" });
+          logger.warn(
+            {
+              err,
+              request_id: c.get("requestId"),
+              path: objectKey,
+              fallback_reason: reason,
+            },
+            "Upstream image stream timed out during local fallback",
+          );
+          return c.json(
+            {
+              message: "Upstream timeout.",
+              requestId: c.get("requestId"),
+              version,
+            },
+            504,
+          );
+        }
         fallbackJobsTotal.inc({ reason, outcome: "error" });
         throw err;
       }
 
       const fallbackDurationMs = Math.round(performance.now() - fallbackStart);
-      const { buffer, contentType } = result;
-      fallbackJobsTotal.inc({ reason, outcome: "success" });
-      fallbackDurationSeconds.observe(fallbackDurationMs / 1000);
-      fallbackBytesInTotal.inc(inputBytes);
-      fallbackBytesOutTotal.inc(buffer.byteLength);
+      const { buffer, contentType, processor, inputBytes } = result;
 
-      logger.info(
-        {
-          request_id: c.get("requestId"),
-          path: objectKey,
-          fallback_reason: reason,
-          input_bytes: inputBytes,
-          output_bytes: buffer.byteLength,
-          fallback_duration_ms: fallbackDurationMs,
-          output_type: contentType,
-        },
-        "sharp_fallback_completed",
-      );
+      if (!coalesced) {
+        if (result.pixelsExceeded) {
+          fallbackJobsTotal.inc({ reason, outcome: "pixels_too_large" });
+        } else if (result.bloatPrevented) {
+          fallbackJobsTotal.inc({ reason, outcome: "bloat_prevented" });
+          logger.info(
+            {
+              request_id: c.get("requestId"),
+              path: objectKey,
+              fallback_reason: reason,
+              input_bytes: inputBytes,
+              output_bytes: buffer.byteLength,
+              input_width: result.inputWidth,
+              input_height: result.inputHeight,
+              fallback_duration_ms: fallbackDurationMs,
+              output_type: contentType,
+            },
+            "sharp_fallback_bloat_prevented",
+          );
+        } else {
+          fallbackJobsTotal.inc({ reason, outcome: "success" });
+          fallbackDurationSeconds.observe(fallbackDurationMs / 1000);
+          fallbackBytesInTotal.inc(inputBytes);
+          fallbackBytesOutTotal.inc(buffer.byteLength);
+
+          logger.info(
+            {
+              request_id: c.get("requestId"),
+              path: objectKey,
+              fallback_reason: reason,
+              input_bytes: inputBytes,
+              output_bytes: buffer.byteLength,
+              input_width: result.inputWidth,
+              input_height: result.inputHeight,
+              fallback_duration_ms: fallbackDurationMs,
+              output_type: contentType,
+            },
+            "sharp_fallback_completed",
+          );
+        }
+      }
 
       const fallbackHeaders = new Headers();
       for (const headerName of [
@@ -622,15 +816,18 @@ export async function fetchCOSObject({
       fallbackHeaders.set("Content-Length", String(buffer.byteLength));
       fallbackHeaders.set("Content-Disposition", "inline");
       fallbackHeaders.set("X-Content-Type-Options", "nosniff");
-      fallbackHeaders.set("X-Image-Processor", "sharp-fallback");
-      fallbackHeaders.set("X-Image-Cache", cacheKey ? "MISS" : "BYPASS");
+      fallbackHeaders.set("X-Image-Processor", processor);
+      fallbackHeaders.set(
+        "X-Image-Cache",
+        coalesced ? "COALESCED" : cacheKey ? "MISS" : "BYPASS",
+      );
 
-      if (cache && cacheKey) {
+      if (!coalesced && cache && cacheKey) {
         void cache.instance.set(cacheKey, buffer, {
           contentType,
           lastModified: response.headers.get("last-modified") ?? undefined,
           cacheControl: response.headers.get("cache-control") ?? undefined,
-          processor: "sharp-fallback",
+          processor,
         });
       }
 

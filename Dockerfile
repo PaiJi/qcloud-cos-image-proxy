@@ -1,35 +1,29 @@
-FROM node:22-alpine AS base
+FROM node:24-alpine AS base
 
-FROM base AS builder
+FROM base AS deps
 
-RUN apk add --no-cache gcompat
 WORKDIR /app
 
-COPY package*json tsconfig.json .yarnrc.yml yarn.lock ./
-COPY src ./src
+COPY package.json .yarnrc.yml yarn.lock ./
 
 RUN corepack enable && \
-    yarn --immutable && \
-    yarn build
+    YARN_ENABLE_IMMUTABLE_INSTALLS=true yarn workspaces focus --production
 
-# FROM base AS runner
-# WORKDIR /app
+FROM base AS runner
 
-RUN addgroup --system --gid 1001 nodejs
-RUN adduser --system --uid 1001 hono
+WORKDIR /app
 
-# COPY --from=builder --chown=hono:nodejs /app/node_modules /app/node_modules
-# COPY --from=builder --chown=hono:nodejs /app/dist /app/dist
-# COPY --from=builder --chown=hono:nodejs /app/package.json /app/package.json
+RUN addgroup --system --gid 1001 nodejs && \
+    adduser --system --uid 1001 hono
 
-ENV BUCKET_URL=""
-ENV COS_SECRET_ID=""
-ENV COS_SECRET_KEY=""
-ENV SENTRY_DSN=""
-ENV DEFAULT_FORMAT="jpg"
+COPY --from=deps --chown=hono:nodejs /app/node_modules ./node_modules
+COPY --chown=hono:nodejs package.json ./
+COPY --chown=hono:nodejs src ./src
+
+ENV NODE_ENV=production
+ENV DEFAULT_FORMAT=jpg
 
 USER hono
 EXPOSE 3000
 
-# CMD ["node", "/app/dist/index.js"]
-CMD ["sh","-c","yarn run tsx:start"]
+CMD ["node", "--import", "./src/instrument.ts", "src/index.ts"]

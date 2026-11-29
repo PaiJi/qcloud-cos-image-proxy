@@ -1,4 +1,4 @@
-import "./instrument.js";
+import "./instrument.ts";
 import * as Sentry from "@sentry/node";
 
 import { serve } from "@hono/node-server";
@@ -7,12 +7,12 @@ import { cors } from "hono/cors";
 import { requestId } from "hono/request-id";
 import { HTTPException } from "hono/http-exception";
 import { env } from "hono/adapter";
-import { buildURL, fetchCOSObject } from "@/polyfills/cos.js";
+import { buildURL, fetchCOSObject } from "./polyfills/cos.ts";
 
-import { NodeJSEnv } from "@/types/env.js";
-import COS from "cos-nodejs-sdk-v5";
+import type { NodeJSEnv } from "./types/env.ts";
+import type COS from "cos-nodejs-sdk-v5";
 
-import packageJson from "../package.json" assert { type: "json" };
+import packageJson from "../package.json" with { type: "json" };
 
 const { version } = packageJson;
 

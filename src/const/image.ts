@@ -42,3 +42,8 @@ export const DEFAULT_FALLBACK_FORMAT = "webp";
 export const DEFAULT_FALLBACK_SIZE_THRESHOLD_MB = 2;
 export const DEFAULT_FALLBACK_MAX_INPUT_MB = 50;
 export const DEFAULT_FALLBACK_MAX_CONCURRENCY = 4;
+
+export const DEFAULT_CACHE_DIR = "/tmp/cos-image-cache";
+export const DEFAULT_CACHE_MAX_SIZE_MB = 2048;
+export const DEFAULT_CACHE_TTL_HOURS = 168;
+export const DEFAULT_CACHE_MAX_ENTRY_MB = 10;

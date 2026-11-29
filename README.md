@@ -44,6 +44,11 @@ docker run -d \
 | `FALLBACK_SIZE_THRESHOLD_MB` | 否 | `2` | 触发本地兜底压缩的响应体积阈值（MB） |
 | `FALLBACK_MAX_INPUT_MB` | 否 | `50` | 本地兜底允许拉取的最大原图体积（MB），超过直接返回 `413` 防止撑爆内存 |
 | `FALLBACK_MAX_CONCURRENCY` | 否 | `4` | 本地兜底压缩的最大并发任务数（`1`–`64`） |
+| `ENABLE_DISK_CACHE` | 否 | `true` | 是否启用本地磁盘 LRU + TTL 缓存（响应头 `X-Image-Cache` 标识 `HIT`/`MISS`/`BYPASS`） |
+| `CACHE_DIR` | 否 | `/tmp/cos-image-cache` | 本地磁盘缓存目录（Docker 生产建议挂载持久卷） |
+| `CACHE_MAX_SIZE_MB` | 否 | `2048` | 本地磁盘缓存最大容量（MB），超出后按 LRU 自动淘汰 |
+| `CACHE_TTL_HOURS` | 否 | `168` | 缓存过期时间（小时，默认 7 天） |
+| `CACHE_MAX_ENTRY_MB` | 否 | `10` | 允许写入缓存的单张图片体积上限（MB） |
 | `LOG_LEVEL` | 否 | `info` | Pino 结构化 JSON 日志级别（`debug`/`info`/`warn`/`error`），兼容 VictoriaLogs / Loki |
 | `METRICS_PORT` | 否 | - | 可选独立 Prometheus `/metrics` 端口（如 `9091`），建议仅映射至 `127.0.0.1` 供 VictoriaMetrics / Prometheus 内网抓取 |
 | `PORT` | 否 | `3000` | 服务监听端口 |

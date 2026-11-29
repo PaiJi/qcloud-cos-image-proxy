@@ -127,6 +127,12 @@ yarn
 yarn dev
 # 类型检查
 yarn typecheck
+# 代码检查（Biome lint + format）
+yarn lint
+# 自动格式化
+yarn format
+# 运行测试
+yarn test
 # 启动
 yarn start
 ```

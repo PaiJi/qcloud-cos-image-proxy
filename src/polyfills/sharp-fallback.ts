@@ -1,6 +1,6 @@
 import sharp from "sharp";
-import type { ImageParams } from "./cos.ts";
-import { DEFAULT_FALLBACK_FORMAT } from "../const/image.ts";
+import { DEFAULT_FALLBACK_FORMAT } from "#const/image.ts";
+import type { ImageParams } from "#polyfills/cos.ts";
 
 // Keep memory usage predictable in containerized environments
 sharp.cache(false);
@@ -71,7 +71,7 @@ export class ConcurrencyLimiter {
   constructor(
     maxConcurrency: number,
     maxQueueSize = maxConcurrency * 4,
-    onStateChange?: (active: number, queued: number) => void
+    onStateChange?: (active: number, queued: number) => void,
   ) {
     this.maxConcurrency = maxConcurrency;
     this.maxQueueSize = maxQueueSize;
@@ -90,7 +90,7 @@ export class ConcurrencyLimiter {
     if (this.active >= this.maxConcurrency) {
       if (this.queue.length >= this.maxQueueSize) {
         throw new QueueFullError(
-          "Image fallback processor is busy, please try again later."
+          "Image fallback processor is busy, please try again later.",
         );
       }
 
@@ -193,7 +193,7 @@ export function shouldTriggerLocalFallback({
 
 export async function readBodyWithLimit(
   body: ReadableStream<Uint8Array> | null,
-  maxBytes: number
+  maxBytes: number,
 ): Promise<Buffer> {
   if (!body) {
     return Buffer.alloc(0);
@@ -213,7 +213,7 @@ export async function readBodyWithLimit(
       if (totalBytes > maxBytes) {
         await reader.cancel();
         throw new PayloadTooLargeError(
-          `Upstream image exceeds maximum fallback input size (${maxBytes} bytes).`
+          `Upstream image exceeds maximum fallback input size (${maxBytes} bytes).`,
         );
       }
       chunks.push(value);
@@ -231,7 +231,7 @@ export async function compressImageLocally(
   options: {
     defaultQuality: number;
     fallbackFormat?: string;
-  }
+  },
 ): Promise<{ buffer: Buffer; contentType: string }> {
   const targetFormat = (
     params.format ||
@@ -311,7 +311,6 @@ export async function compressImageLocally(
       pipeline = pipeline.tiff({ quality });
       contentType = "image/tiff";
       break;
-    case "webp":
     default:
       pipeline = pipeline.webp({ quality, effort: 4, smartSubsample: true });
       contentType = "image/webp";

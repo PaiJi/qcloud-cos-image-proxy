@@ -139,8 +139,8 @@ docker compose up -d
 - **响应头标识**：
   - `X-Image-Processor`：`cos`（COS 数据万象直出）或 `sharp-fallback`（本地 `sharp` 兜底压缩）
   - `X-Image-Cache`：`HIT`（命中磁盘缓存）、`MISS`（回源处理）或 `BYPASS`（未启用缓存 / `HEAD` / `Range` 请求）
-- **结构化日志**：输出单行 JSON（含 `msg`、`level`、`request_id`、`method`、`path`、`status`、`duration_ms`、`processor`、`cache_status`、`response_bytes`），可直接对接 Alloy + VictoriaLogs / Loki。
-- **Prometheus 指标**：设置 `METRICS_PORT` 后，在 `http://127.0.0.1:<METRICS_PORT>/metrics` 暴露 Node.js 运行指标及 `image_proxy_requests_total`、`image_proxy_request_duration_seconds`、`image_proxy_fallback_*`、`image_proxy_cache_*` 等业务指标。
+- **结构化日志**：输出单行 JSON（含 `msg`、`level`、`request_id`、`method`、`path`、`status`、`duration_ms`、`processor`、`cache_status`、`response_bytes`、`oversized` 及 COS 压缩率采样日志 `cos_compression_measured`），可直接对接 Alloy + VictoriaLogs / Loki。
+- **Prometheus 指标**：设置 `METRICS_PORT` 后，在 `http://127.0.0.1:<METRICS_PORT>/metrics` 暴露 Node.js 运行指标及 `image_proxy_requests_total`、`image_proxy_request_duration_seconds`、`image_proxy_response_bytes`、`image_proxy_oversized_responses_total`、`image_proxy_cos_bytes_*`、`image_proxy_fallback_*`、`image_proxy_cache_*` 等业务指标。
 
 ## 本地开发
 

@@ -1,17 +1,12 @@
-import "./instrument.ts";
-import * as Sentry from "@sentry/node";
+import "#instrument.ts";
 
 import { serve } from "@hono/node-server";
+import * as Sentry from "@sentry/node";
+import type COS from "cos-nodejs-sdk-v5";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { requestId } from "hono/request-id";
 import { HTTPException } from "hono/http-exception";
-import {
-  buildCOSQuery,
-  fetchCOSObject,
-  parseImageParams,
-  validatePathname,
-} from "./polyfills/cos.ts";
+import { requestId } from "hono/request-id";
 import {
   ALL_OUTPUT_FORMAT_SET,
   DEFAULT_FALLBACK_MAX_CONCURRENCY,
@@ -20,20 +15,23 @@ import {
   DEFAULT_FALLBACK_SIZE_THRESHOLD_MB,
   FREE_OUTPUT_FORMAT_SET,
   MAX_IMAGE_QUALITY,
-} from "./const/image.ts";
-import { ConcurrencyLimiter } from "./polyfills/sharp-fallback.ts";
-import { logger } from "./utils/logger.ts";
+} from "#const/image.ts";
+import packageJson from "#package.json" with { type: "json" };
+import {
+  buildCOSQuery,
+  fetchCOSObject,
+  parseImageParams,
+  validatePathname,
+} from "#polyfills/cos.ts";
+import { ConcurrencyLimiter } from "#polyfills/sharp-fallback.ts";
+import { logger } from "#utils/logger.ts";
 import {
   fallbackActiveGauge,
   fallbackQueuedGauge,
   httpRequestDurationSeconds,
   httpRequestsTotal,
   startMetricsServer,
-} from "./utils/metrics.ts";
-
-import type COS from "cos-nodejs-sdk-v5";
-
-import packageJson from "../package.json" with { type: "json" };
+} from "#utils/metrics.ts";
 
 const { version } = packageJson;
 
@@ -46,18 +44,18 @@ function validateStartupConfig() {
   const missing = requiredVars.filter((key) => !process.env[key]?.trim());
   if (missing.length > 0) {
     throw new Error(
-      `Missing required environment variables: ${missing.join(", ")}`
+      `Missing required environment variables: ${missing.join(", ")}`,
     );
   }
 
-  const bucketUrl = process.env.BUCKET_URL!.trim();
+  const bucketUrl = (process.env.BUCKET_URL ?? "").trim();
   if (
     bucketUrl.includes("://") ||
     bucketUrl.includes("/") ||
     /\s/.test(bucketUrl)
   ) {
     throw new Error(
-      `Invalid BUCKET_URL '${bucketUrl}': expected hostname only (e.g. 'bucket-123456.cos.ap-shanghai.myqcloud.com').`
+      `Invalid BUCKET_URL '${bucketUrl}': expected hostname only (e.g. 'bucket-123456.cos.ap-shanghai.myqcloud.com').`,
     );
   }
 
@@ -72,7 +70,7 @@ function validateStartupConfig() {
       : FREE_OUTPUT_FORMAT_SET;
     if (!allowedFormats.has(defaultFormat)) {
       throw new Error(
-        `Invalid or disallowed DEFAULT_FORMAT '${defaultFormat}' (ALLOW_PAID_FEATURES=${allowPaidFeatures}).`
+        `Invalid or disallowed DEFAULT_FORMAT '${defaultFormat}' (ALLOW_PAID_FEATURES=${allowPaidFeatures}).`,
       );
     }
   }
@@ -85,7 +83,7 @@ function validateStartupConfig() {
       Number(rawDefaultQuality) > MAX_IMAGE_QUALITY
     ) {
       throw new Error(
-        `Invalid DEFAULT_QUALITY '${rawDefaultQuality}': must be an integer 0..${MAX_IMAGE_QUALITY}.`
+        `Invalid DEFAULT_QUALITY '${rawDefaultQuality}': must be an integer 0..${MAX_IMAGE_QUALITY}.`,
       );
     }
     defaultQuality = rawDefaultQuality;
@@ -98,9 +96,12 @@ function validateStartupConfig() {
   const fallbackSizeThresholdMb = rawSizeThresholdMb
     ? Number(rawSizeThresholdMb)
     : DEFAULT_FALLBACK_SIZE_THRESHOLD_MB;
-  if (!Number.isFinite(fallbackSizeThresholdMb) || fallbackSizeThresholdMb <= 0) {
+  if (
+    !Number.isFinite(fallbackSizeThresholdMb) ||
+    fallbackSizeThresholdMb <= 0
+  ) {
     throw new Error(
-      `Invalid FALLBACK_SIZE_THRESHOLD_MB '${rawSizeThresholdMb}': must be a positive number.`
+      `Invalid FALLBACK_SIZE_THRESHOLD_MB '${rawSizeThresholdMb}': must be a positive number.`,
     );
   }
 
@@ -110,7 +111,7 @@ function validateStartupConfig() {
     : DEFAULT_FALLBACK_MAX_INPUT_MB;
   if (!Number.isFinite(fallbackMaxInputMb) || fallbackMaxInputMb <= 0) {
     throw new Error(
-      `Invalid FALLBACK_MAX_INPUT_MB '${rawMaxInputMb}': must be a positive number.`
+      `Invalid FALLBACK_MAX_INPUT_MB '${rawMaxInputMb}': must be a positive number.`,
     );
   }
 
@@ -124,7 +125,7 @@ function validateStartupConfig() {
     fallbackMaxConcurrency > 64
   ) {
     throw new Error(
-      `Invalid FALLBACK_MAX_CONCURRENCY '${rawMaxConcurrency}': must be an integer 1..64.`
+      `Invalid FALLBACK_MAX_CONCURRENCY '${rawMaxConcurrency}': must be an integer 1..64.`,
     );
   }
 
@@ -145,7 +146,7 @@ function validateStartupConfig() {
       parsedMetricsPort === port
     ) {
       throw new Error(
-        `Invalid METRICS_PORT '${rawMetricsPort}': must be an integer 1..65535 and different from PORT (${port}).`
+        `Invalid METRICS_PORT '${rawMetricsPort}': must be an integer 1..65535 and different from PORT (${port}).`,
       );
     }
     metricsPort = parsedMetricsPort;
@@ -158,7 +159,7 @@ function validateStartupConfig() {
     defaultQuality,
     enableLocalFallback,
     fallbackSizeThresholdBytes: Math.round(
-      fallbackSizeThresholdMb * 1024 * 1024
+      fallbackSizeThresholdMb * 1024 * 1024,
     ),
     fallbackMaxInputBytes: Math.round(fallbackMaxInputMb * 1024 * 1024),
     fallbackQuality: defaultQuality
@@ -177,7 +178,7 @@ const fallbackLimiter = new ConcurrencyLimiter(
   (active, queued) => {
     fallbackActiveGauge.set(active);
     fallbackQueuedGauge.set(queued);
-  }
+  },
 );
 
 const app = new Hono();
@@ -186,7 +187,7 @@ app.use(
   "*",
   cors({
     origin: "*",
-  })
+  }),
 );
 
 app.use("*", requestId());
@@ -205,14 +206,16 @@ app.use("*", async (c, next) => {
   httpRequestsTotal.inc({ method, status: String(status), processor });
   httpRequestDurationSeconds.observe(
     { processor, status_class: statusClass },
-    durationMs / 1000
+    durationMs / 1000,
   );
 
   const rawQuery = new URL(c.req.url).search.slice(0, 256);
   const contentLength = c.res.headers.get("content-length");
   const forwardedFor = c.req.header("x-forwarded-for");
   const clientIp =
-    forwardedFor?.split(",")[0]?.trim() || c.req.header("x-real-ip") || undefined;
+    forwardedFor?.split(",")[0]?.trim() ||
+    c.req.header("x-real-ip") ||
+    undefined;
 
   const logPayload = {
     request_id: c.get("requestId"),
@@ -275,7 +278,7 @@ app.get("*", async (c) => {
         requestId: c.get("requestId"),
         version,
       },
-      400
+      400,
     );
   }
 
@@ -312,7 +315,7 @@ app.notFound((c) => {
       requestId: c.get("requestId"),
       version: version,
     },
-    404
+    404,
   );
 });
 
@@ -326,7 +329,7 @@ app.onError((err, c) => {
       method: c.req.method,
       path: c.req.path,
     },
-    "Unhandled request error"
+    "Unhandled request error",
   );
   if (err instanceof HTTPException) {
     return err.getResponse();
@@ -343,7 +346,7 @@ logger.info(
     allow_paid_features: config.allowPaidFeatures,
     enable_local_fallback: config.enableLocalFallback,
   },
-  "Qcloud COS image proxy starting"
+  "Qcloud COS image proxy starting",
 );
 
 const server = serve({

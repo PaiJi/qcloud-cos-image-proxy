@@ -12,6 +12,6 @@
     "lib": ["ESNext"],
     "types": ["node"]
   },
-  "include": ["src"],
+  "include": ["src", "tests"],
   "exclude": ["node_modules"]
 }

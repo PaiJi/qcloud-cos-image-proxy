@@ -1,12 +1,12 @@
 import http from "node:http";
 import {
   Counter,
+  collectDefaultMetrics,
   Gauge,
   Histogram,
   Registry,
-  collectDefaultMetrics,
 } from "prom-client";
-import { logger } from "./logger.ts";
+import { logger } from "#utils/logger.ts";
 
 export const metricsRegistry = new Registry();
 

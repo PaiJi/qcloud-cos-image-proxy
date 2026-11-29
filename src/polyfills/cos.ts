@@ -1,9 +1,7 @@
 import COS from "cos-nodejs-sdk-v5";
-import { env } from "hono/adapter";
-
 import type { Context, Env } from "hono";
+import { env } from "hono/adapter";
 import type { BlankInput } from "hono/types";
-import type { NodeJSEnv } from "../types/env.ts";
 import {
   ALL_OUTPUT_FORMAT_SET,
   ALLOWED_SOURCE_EXTENSIONS,
@@ -11,27 +9,37 @@ import {
   MAX_IMAGE_DIMENSION,
   MAX_IMAGE_QUALITY,
   UPSTREAM_TIMEOUT_MS,
-} from "../const/image.ts";
+} from "#const/image.ts";
 import {
-  ConcurrencyLimiter,
+  type ConcurrencyLimiter,
+  compressImageLocally,
   PayloadTooLargeError,
   QueueFullError,
   RequestAbortedError,
-  compressImageLocally,
   readBodyWithLimit,
   shouldTriggerLocalFallback,
-} from "./sharp-fallback.ts";
-import { logger } from "../utils/logger.ts";
+} from "#polyfills/sharp-fallback.ts";
+import type { NodeJSEnv } from "#types/env.ts";
+import { logger } from "#utils/logger.ts";
 import {
   fallbackBytesInTotal,
   fallbackBytesOutTotal,
   fallbackDurationSeconds,
   fallbackJobsTotal,
-} from "../utils/metrics.ts";
+} from "#utils/metrics.ts";
 
 const POSITIVE_INT_REGEX = /^[1-9]\d*$/;
 const NON_NEGATIVE_INT_REGEX = /^(0|[1-9]\d*)$/;
-const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+
+function hasControlChars(str: string): boolean {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const FORWARDED_REQUEST_HEADERS = [
   "if-none-match",
@@ -59,11 +67,10 @@ export type ValidatedPathname =
 
 export function validatePathname(pathname: string): ValidatedPathname {
   if (
-    !pathname ||
-    !pathname.startsWith("/") ||
+    !pathname?.startsWith("/") ||
     pathname.endsWith("/") ||
     pathname.includes("\\") ||
-    CONTROL_CHAR_REGEX.test(pathname)
+    hasControlChars(pathname)
   ) {
     return { ok: false, reason: "Invalid path" };
   }
@@ -75,10 +82,7 @@ export function validatePathname(pathname: string): ValidatedPathname {
     return { ok: false, reason: "Malformed URL encoding" };
   }
 
-  if (
-    decodedPathname.includes("\\") ||
-    CONTROL_CHAR_REGEX.test(decodedPathname)
-  ) {
+  if (decodedPathname.includes("\\") || hasControlChars(decodedPathname)) {
     return { ok: false, reason: "Invalid characters in path" };
   }
 
@@ -122,7 +126,7 @@ export function parseImageParams(
     defaultFormat: string | null;
     defaultQuality?: string | null;
     allowPaidFeatures: boolean;
-  }
+  },
 ): ParsedImageParams {
   const { defaultFormat, defaultQuality = null, allowPaidFeatures } = options;
   const allowedFormats = allowPaidFeatures
@@ -189,7 +193,7 @@ export function parseImageParams(
     format = rawF;
   }
 
-  let dependOn: "width" | "height" | undefined = undefined;
+  let dependOn: "width" | "height" | undefined;
   if (searchParams.has("dependOn")) {
     const rawDependOn = searchParams.get("dependOn") ?? "";
     if (rawDependOn !== "width" && rawDependOn !== "height") {
@@ -220,7 +224,7 @@ export function buildCOSQuery({
     queryParams.push(
       (dependOn || "height") === "height"
         ? `imageMogr2/thumbnail/${width}x${height}/ignore-error/1`
-        : `imageMogr2/thumbnail/!${width}x${height}r/ignore-error/1`
+        : `imageMogr2/thumbnail/!${width}x${height}r/ignore-error/1`,
     );
   } else if (height) {
     queryParams.push(`imageMogr2/thumbnail/x${height}/ignore-error/1`);
@@ -232,7 +236,7 @@ export function buildCOSQuery({
     queryParams.push(
       quality !== "auto"
         ? `imageMogr2/quality/${quality}/ignore-error/1/minisize/1`
-        : "imageSlim"
+        : "imageSlim",
     );
   }
 
@@ -324,7 +328,7 @@ export async function fetchCOSObject({
         path: objectKey,
         upstream_status: 403,
       },
-      "Upstream COS returned 403 Forbidden"
+      "Upstream COS returned 403 Forbidden",
     );
     return c.json(
       {
@@ -332,7 +336,7 @@ export async function fetchCOSObject({
         requestId: c.get("requestId"),
         version,
       },
-      403
+      403,
     );
   }
 
@@ -344,7 +348,7 @@ export async function fetchCOSObject({
         path: objectKey,
         upstream_status: response.status,
       },
-      "Upstream COS returned error status"
+      "Upstream COS returned error status",
     );
     return c.json(
       {
@@ -352,7 +356,7 @@ export async function fetchCOSObject({
         requestId: c.get("requestId"),
         version,
       },
-      502
+      502,
     );
   }
 
@@ -383,7 +387,7 @@ export async function fetchCOSObject({
             fallback_reason: reason,
             upstream_bytes: upstreamLength,
           },
-          "Rejected oversized upstream image for local fallback"
+          "Rejected oversized upstream image for local fallback",
         );
         return c.json(
           {
@@ -391,7 +395,7 @@ export async function fetchCOSObject({
             requestId: c.get("requestId"),
             version,
           },
-          413
+          413,
         );
       }
 
@@ -402,7 +406,7 @@ export async function fetchCOSObject({
         result = await fallback.limiter.run(async () => {
           const inputBuffer = await readBodyWithLimit(
             response.body,
-            fallback.maxInputBytes
+            fallback.maxInputBytes,
           );
           inputBytes = inputBuffer.byteLength;
           return compressImageLocally(inputBuffer, params, {
@@ -419,7 +423,7 @@ export async function fetchCOSObject({
               path: objectKey,
               fallback_reason: reason,
             },
-            "Upstream image stream exceeded fallback size limit"
+            "Upstream image stream exceeded fallback size limit",
           );
           return c.json(
             {
@@ -427,7 +431,7 @@ export async function fetchCOSObject({
               requestId: c.get("requestId"),
               version,
             },
-            413
+            413,
           );
         }
         if (err instanceof QueueFullError) {
@@ -438,7 +442,7 @@ export async function fetchCOSObject({
               path: objectKey,
               fallback_reason: reason,
             },
-            "Local sharp fallback queue is full"
+            "Local sharp fallback queue is full",
           );
           return c.json(
             {
@@ -446,7 +450,7 @@ export async function fetchCOSObject({
               requestId: c.get("requestId"),
               version,
             },
-            503
+            503,
           );
         }
         if (err instanceof RequestAbortedError) {
@@ -474,7 +478,7 @@ export async function fetchCOSObject({
           fallback_duration_ms: fallbackDurationMs,
           output_type: contentType,
         },
-        "sharp_fallback_completed"
+        "sharp_fallback_completed",
       );
 
       const fallbackHeaders = new Headers();

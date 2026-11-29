@@ -108,6 +108,7 @@ docker compose up -d
 | `CACHE_MAX_SIZE_MB`          | 否   | `2048`                 | 本地磁盘缓存最大容量（MB），超出后按 LRU 自动淘汰                                                                                                     |
 | `CACHE_TTL_HOURS`            | 否   | `168`                  | 缓存过期时间（小时，默认 7 天）                                                                                                                       |
 | `CACHE_MAX_ENTRY_MB`         | 否   | `10`                   | 允许写入缓存的单张图片体积上限（MB）                                                                                                                  |
+| `ENABLE_COS_COMPRESSION_METRICS` | 否 | `true`               | 是否在 COS 缓存未命中时异步发一次轻量 `HEAD` 请求统计原图体积与 COS 真实压缩率（零流量下载、0ms 延迟影响）                                            |
 | `LOG_LEVEL`                  | 否   | `info`                 | Pino 结构化 JSON 日志级别（`debug`/`info`/`warn`/`error`），兼容 VictoriaLogs / Loki                                                                  |
 | `METRICS_PORT`               | 否   | -                      | 可选独立 Prometheus `/metrics` 端口（如 `9091`），建议仅映射至 `127.0.0.1` 供内网抓取                                                                 |
 | `PORT`                       | 否   | `3000`                 | 服务监听端口                                                                                                                                          |
@@ -138,8 +139,8 @@ docker compose up -d
 - **响应头标识**：
   - `X-Image-Processor`：`cos`（COS 数据万象直出）或 `sharp-fallback`（本地 `sharp` 兜底压缩）
   - `X-Image-Cache`：`HIT`（命中磁盘缓存）、`MISS`（回源处理）或 `BYPASS`（未启用缓存 / `HEAD` / `Range` 请求）
-- **结构化日志**：输出单行 JSON（含 `msg`、`level`、`request_id`、`method`、`path`、`status`、`duration_ms`、`processor`、`cache_status`、`response_bytes`），可直接对接 Alloy + VictoriaLogs / Loki。
-- **Prometheus 指标**：设置 `METRICS_PORT` 后，在 `http://127.0.0.1:<METRICS_PORT>/metrics` 暴露 Node.js 运行指标及 `image_proxy_requests_total`、`image_proxy_request_duration_seconds`、`image_proxy_fallback_*`、`image_proxy_cache_*` 等业务指标。
+- **结构化日志**：输出单行 JSON（含 `msg`、`level`、`request_id`、`method`、`path`、`status`、`duration_ms`、`processor`、`cache_status`、`response_bytes`、`oversized` 及 COS 压缩率采样日志 `cos_compression_measured`），可直接对接 Alloy + VictoriaLogs / Loki。
+- **Prometheus 指标**：设置 `METRICS_PORT` 后，在 `http://127.0.0.1:<METRICS_PORT>/metrics` 暴露 Node.js 运行指标及 `image_proxy_requests_total`、`image_proxy_request_duration_seconds`、`image_proxy_response_bytes`、`image_proxy_oversized_responses_total`、`image_proxy_cos_bytes_*`、`image_proxy_fallback_*`、`image_proxy_cache_*` 等业务指标。
 
 ## 本地开发
 

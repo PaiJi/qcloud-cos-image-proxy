@@ -38,6 +38,9 @@ import {
   fallbackQueuedGauge,
   httpRequestDurationSeconds,
   httpRequestsTotal,
+  oversizedResponsesTotal,
+  responseBytesTotal,
+  responseSizeBytes,
   startMetricsServer,
 } from "#utils/metrics.ts";
 
@@ -139,6 +142,8 @@ function validateStartupConfig() {
 
   const enableDiskCache =
     process.env.ENABLE_DISK_CACHE?.toLowerCase() !== "false";
+  const enableCosCompressionMetrics =
+    process.env.ENABLE_COS_COMPRESSION_METRICS?.toLowerCase() !== "false";
   const cacheDir = process.env.CACHE_DIR?.trim() || DEFAULT_CACHE_DIR;
 
   const rawCacheMaxSizeMb = process.env.CACHE_MAX_SIZE_MB?.trim();
@@ -209,6 +214,7 @@ function validateStartupConfig() {
       : DEFAULT_FALLBACK_QUALITY,
     fallbackMaxConcurrency,
     enableDiskCache,
+    enableCosCompressionMetrics,
     cacheDir,
     cacheMaxBytes: Math.round(cacheMaxSizeMb * 1024 * 1024),
     cacheTtlMs: Math.round(cacheTtlHours * 3600 * 1000),
@@ -286,6 +292,34 @@ app.use("*", async (c, next) => {
 
   const rawQuery = new URL(c.req.url).search.slice(0, 256);
   const contentLength = c.res.headers.get("content-length");
+  const responseBytes =
+    contentLength !== null && Number.isFinite(Number(contentLength))
+      ? Number(contentLength)
+      : undefined;
+  const cacheStatus = c.res.headers.get("X-Image-Cache") ?? undefined;
+  const isOversized =
+    status === 200 &&
+    processor !== "direct" &&
+    responseBytes !== undefined &&
+    responseBytes > config.fallbackSizeThresholdBytes;
+
+  if (
+    status === 200 &&
+    processor !== "direct" &&
+    responseBytes !== undefined &&
+    responseBytes >= 0
+  ) {
+    const sizeLabels = {
+      processor,
+      cache_status: (cacheStatus ?? "BYPASS").toLowerCase(),
+    };
+    responseSizeBytes.observe(sizeLabels, responseBytes);
+    responseBytesTotal.inc(sizeLabels, responseBytes);
+    if (isOversized) {
+      oversizedResponsesTotal.inc(sizeLabels);
+    }
+  }
+
   const forwardedFor = c.req.header("x-forwarded-for");
   const clientIp =
     forwardedFor?.split(",")[0]?.trim() ||
@@ -300,8 +334,9 @@ app.use("*", async (c, next) => {
     status,
     duration_ms: durationMs,
     processor,
-    cache_status: c.res.headers.get("X-Image-Cache") ?? undefined,
-    response_bytes: contentLength ? Number(contentLength) : undefined,
+    cache_status: cacheStatus,
+    response_bytes: responseBytes,
+    oversized: isOversized || undefined,
     client_ip: clientIp,
     user_agent: c.req.header("user-agent")?.slice(0, 256),
   };
@@ -359,12 +394,14 @@ app.get("*", async (c) => {
   }
 
   const { queryString, queryRecord } = buildCOSQuery(parsedParams.params);
+  const originalUrl = `https://${config.bucketUrl}${originPathname}`;
   const upstreamUrl = queryString
-    ? `https://${config.bucketUrl}${originPathname}?${queryString}`
-    : `https://${config.bucketUrl}${originPathname}`;
+    ? `${originalUrl}?${queryString}`
+    : originalUrl;
 
   return fetchCOSObject({
     url: upstreamUrl,
+    originalUrl,
     method: c.req.method as COS.Method,
     objectKey: pathValidation.decodedPathname,
     queryRecord,
@@ -380,6 +417,7 @@ app.get("*", async (c) => {
     cache: diskCache
       ? { instance: diskCache, maxEntryBytes: config.cacheMaxEntryBytes }
       : null,
+    enableCosCompressionMetrics: config.enableCosCompressionMetrics,
     version,
     c,
   });

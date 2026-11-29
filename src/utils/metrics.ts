@@ -92,6 +92,38 @@ export const cacheEvictionsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+export const responseSizeBytes = new Histogram({
+  name: "image_proxy_response_bytes",
+  help: "Served image response size in bytes",
+  labelNames: ["processor", "cache_status"] as const,
+  buckets: [
+    10_240, // 10 KB
+    51_200, // 50 KB
+    102_400, // 100 KB
+    262_144, // 256 KB
+    524_288, // 512 KB
+    1_048_576, // 1 MB
+    2_097_152, // 2 MB
+    5_242_880, // 5 MB
+    10_485_760, // 10 MB
+  ],
+  registers: [metricsRegistry],
+});
+
+export const responseBytesTotal = new Counter({
+  name: "image_proxy_response_bytes_total",
+  help: "Total bytes served for image responses",
+  labelNames: ["processor", "cache_status"] as const,
+  registers: [metricsRegistry],
+});
+
+export const oversizedResponsesTotal = new Counter({
+  name: "image_proxy_oversized_responses_total",
+  help: "Total image responses whose final size still exceeds FALLBACK_SIZE_THRESHOLD_MB",
+  labelNames: ["processor", "cache_status"] as const,
+  registers: [metricsRegistry],
+});
+
 export function startMetricsServer(port: number): http.Server {
   const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && req.url === "/metrics") {

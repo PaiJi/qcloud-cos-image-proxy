@@ -38,6 +38,9 @@ import {
   fallbackQueuedGauge,
   httpRequestDurationSeconds,
   httpRequestsTotal,
+  oversizedResponsesTotal,
+  responseBytesTotal,
+  responseSizeBytes,
   startMetricsServer,
 } from "#utils/metrics.ts";
 
@@ -286,6 +289,34 @@ app.use("*", async (c, next) => {
 
   const rawQuery = new URL(c.req.url).search.slice(0, 256);
   const contentLength = c.res.headers.get("content-length");
+  const responseBytes =
+    contentLength !== null && Number.isFinite(Number(contentLength))
+      ? Number(contentLength)
+      : undefined;
+  const cacheStatus = c.res.headers.get("X-Image-Cache") ?? undefined;
+  const isOversized =
+    status === 200 &&
+    processor !== "direct" &&
+    responseBytes !== undefined &&
+    responseBytes > config.fallbackSizeThresholdBytes;
+
+  if (
+    status === 200 &&
+    processor !== "direct" &&
+    responseBytes !== undefined &&
+    responseBytes >= 0
+  ) {
+    const sizeLabels = {
+      processor,
+      cache_status: (cacheStatus ?? "BYPASS").toLowerCase(),
+    };
+    responseSizeBytes.observe(sizeLabels, responseBytes);
+    responseBytesTotal.inc(sizeLabels, responseBytes);
+    if (isOversized) {
+      oversizedResponsesTotal.inc(sizeLabels);
+    }
+  }
+
   const forwardedFor = c.req.header("x-forwarded-for");
   const clientIp =
     forwardedFor?.split(",")[0]?.trim() ||
@@ -300,8 +331,9 @@ app.use("*", async (c, next) => {
     status,
     duration_ms: durationMs,
     processor,
-    cache_status: c.res.headers.get("X-Image-Cache") ?? undefined,
-    response_bytes: contentLength ? Number(contentLength) : undefined,
+    cache_status: cacheStatus,
+    response_bytes: responseBytes,
+    oversized: isOversized || undefined,
     client_ip: clientIp,
     user_agent: c.req.header("user-agent")?.slice(0, 256),
   };

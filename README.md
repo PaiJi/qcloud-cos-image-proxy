@@ -108,6 +108,7 @@ docker compose up -d
 | `CACHE_MAX_SIZE_MB`          | 否   | `2048`                 | 本地磁盘缓存最大容量（MB），超出后按 LRU 自动淘汰                                                                                                     |
 | `CACHE_TTL_HOURS`            | 否   | `168`                  | 缓存过期时间（小时，默认 7 天）                                                                                                                       |
 | `CACHE_MAX_ENTRY_MB`         | 否   | `10`                   | 允许写入缓存的单张图片体积上限（MB）                                                                                                                  |
+| `ENABLE_COS_COMPRESSION_METRICS` | 否 | `true`               | 是否在 COS 缓存未命中时异步发一次轻量 `HEAD` 请求统计原图体积与 COS 真实压缩率（零流量下载、0ms 延迟影响）                                            |
 | `LOG_LEVEL`                  | 否   | `info`                 | Pino 结构化 JSON 日志级别（`debug`/`info`/`warn`/`error`），兼容 VictoriaLogs / Loki                                                                  |
 | `METRICS_PORT`               | 否   | -                      | 可选独立 Prometheus `/metrics` 端口（如 `9091`），建议仅映射至 `127.0.0.1` 供内网抓取                                                                 |
 | `PORT`                       | 否   | `3000`                 | 服务监听端口                                                                                                                                          |

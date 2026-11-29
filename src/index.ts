@@ -142,6 +142,8 @@ function validateStartupConfig() {
 
   const enableDiskCache =
     process.env.ENABLE_DISK_CACHE?.toLowerCase() !== "false";
+  const enableCosCompressionMetrics =
+    process.env.ENABLE_COS_COMPRESSION_METRICS?.toLowerCase() !== "false";
   const cacheDir = process.env.CACHE_DIR?.trim() || DEFAULT_CACHE_DIR;
 
   const rawCacheMaxSizeMb = process.env.CACHE_MAX_SIZE_MB?.trim();
@@ -212,6 +214,7 @@ function validateStartupConfig() {
       : DEFAULT_FALLBACK_QUALITY,
     fallbackMaxConcurrency,
     enableDiskCache,
+    enableCosCompressionMetrics,
     cacheDir,
     cacheMaxBytes: Math.round(cacheMaxSizeMb * 1024 * 1024),
     cacheTtlMs: Math.round(cacheTtlHours * 3600 * 1000),
@@ -391,12 +394,14 @@ app.get("*", async (c) => {
   }
 
   const { queryString, queryRecord } = buildCOSQuery(parsedParams.params);
+  const originalUrl = `https://${config.bucketUrl}${originPathname}`;
   const upstreamUrl = queryString
-    ? `https://${config.bucketUrl}${originPathname}?${queryString}`
-    : `https://${config.bucketUrl}${originPathname}`;
+    ? `${originalUrl}?${queryString}`
+    : originalUrl;
 
   return fetchCOSObject({
     url: upstreamUrl,
+    originalUrl,
     method: c.req.method as COS.Method,
     objectKey: pathValidation.decodedPathname,
     queryRecord,
@@ -412,6 +417,7 @@ app.get("*", async (c) => {
     cache: diskCache
       ? { instance: diskCache, maxEntryBytes: config.cacheMaxEntryBytes }
       : null,
+    enableCosCompressionMetrics: config.enableCosCompressionMetrics,
     version,
     c,
   });

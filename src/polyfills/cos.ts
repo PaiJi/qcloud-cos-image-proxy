@@ -24,6 +24,9 @@ import { buildCacheKey, type DiskImageCache } from "#utils/disk-cache.ts";
 import { logger } from "#utils/logger.ts";
 import {
   cacheRequestsTotal,
+  cosBytesInTotal,
+  cosBytesOutTotal,
+  cosCompressionSamplesTotal,
   fallbackBytesInTotal,
   fallbackBytesOutTotal,
   fallbackDurationSeconds,
@@ -267,8 +270,77 @@ export type DiskCacheRuntime = {
   maxEntryBytes: number;
 };
 
+async function measureCOSCompressionRatio({
+  originalUrl,
+  bucketUrl,
+  secretId,
+  secretKey,
+  objectKey,
+  compressedBytes,
+  requestId,
+}: {
+  originalUrl: string;
+  bucketUrl: string;
+  secretId: string;
+  secretKey: string;
+  objectKey: string;
+  compressedBytes: number;
+  requestId?: string;
+}) {
+  try {
+    const authToken = COS.getAuthorization({
+      SecretId: secretId,
+      SecretKey: secretKey,
+      Method: "HEAD" as COS.Method,
+      Key: objectKey,
+      Query: {},
+      Headers: {
+        host: bucketUrl,
+      },
+    });
+
+    const headRes = await fetch(originalUrl, {
+      method: "HEAD",
+      headers: {
+        Host: bucketUrl,
+        authorization: authToken,
+      },
+      signal: AbortSignal.timeout(5_000),
+    });
+    await headRes.body?.cancel();
+
+    if (!headRes.ok) return;
+    const originalBytes = Number(headRes.headers.get("content-length"));
+    if (!Number.isFinite(originalBytes) || originalBytes <= 0) return;
+
+    cosBytesInTotal.inc(originalBytes);
+    cosBytesOutTotal.inc(compressedBytes);
+    cosCompressionSamplesTotal.inc();
+
+    const savedRatio = Number(
+      ((originalBytes - compressedBytes) / originalBytes).toFixed(4),
+    );
+    logger.info(
+      {
+        request_id: requestId,
+        path: objectKey,
+        original_bytes: originalBytes,
+        compressed_bytes: compressedBytes,
+        saved_ratio: savedRatio,
+      },
+      "cos_compression_measured",
+    );
+  } catch (err) {
+    logger.debug(
+      { err, request_id: requestId, path: objectKey },
+      "Async HEAD probe for COS compression ratio failed",
+    );
+  }
+}
+
 export async function fetchCOSObject({
   url,
+  originalUrl,
   method,
   objectKey,
   queryRecord,
@@ -276,10 +348,12 @@ export async function fetchCOSObject({
   params,
   fallback,
   cache,
+  enableCosCompressionMetrics,
   version,
   c,
 }: {
   url: string;
+  originalUrl: string;
   method: COS.Method;
   objectKey: string;
   queryRecord: Record<string, string>;
@@ -287,6 +361,7 @@ export async function fetchCOSObject({
   params: ImageParams;
   fallback: LocalFallbackConfig;
   cache: DiskCacheRuntime | null;
+  enableCosCompressionMetrics: boolean;
   version: string;
   c: Context<Env, "*", BlankInput>;
 }) {
@@ -601,6 +676,27 @@ export async function fetchCOSObject({
       statusText: response.statusText,
       headers: newHeaders,
     });
+  }
+
+  if (
+    enableCosCompressionMetrics &&
+    method.toUpperCase() === "GET" &&
+    response.status === 200 &&
+    ext !== "svg" &&
+    Object.keys(queryRecord).length > 0
+  ) {
+    const compressedBytes = Number(response.headers.get("content-length"));
+    if (Number.isFinite(compressedBytes) && compressedBytes > 0) {
+      void measureCOSCompressionRatio({
+        originalUrl,
+        bucketUrl: BUCKET_URL,
+        secretId: COS_SECRET_ID,
+        secretKey: COS_SECRET_KEY,
+        objectKey,
+        compressedBytes,
+        requestId: c.get("requestId"),
+      });
+    }
   }
 
   let clientBody: ReadableStream<Uint8Array> | null = response.body;

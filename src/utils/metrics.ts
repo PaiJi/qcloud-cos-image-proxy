@@ -124,6 +124,24 @@ export const oversizedResponsesTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+export const cosBytesInTotal = new Counter({
+  name: "image_proxy_cos_bytes_in_total",
+  help: "Total original image bytes measured via async HEAD for COS-processed cache misses",
+  registers: [metricsRegistry],
+});
+
+export const cosBytesOutTotal = new Counter({
+  name: "image_proxy_cos_bytes_out_total",
+  help: "Total compressed image bytes returned by COS for measured cache misses",
+  registers: [metricsRegistry],
+});
+
+export const cosCompressionSamplesTotal = new Counter({
+  name: "image_proxy_cos_compression_samples_total",
+  help: "Total number of COS-processed images sampled for compression ratio",
+  registers: [metricsRegistry],
+});
+
 export function startMetricsServer(port: number): http.Server {
   const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && req.url === "/metrics") {

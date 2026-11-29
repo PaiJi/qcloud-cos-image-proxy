@@ -10,6 +10,7 @@ export type NodeJSEnv = {
   FALLBACK_MAX_INPUT_MB?: string;
   FALLBACK_MAX_CONCURRENCY?: string;
   ENABLE_DISK_CACHE?: string;
+  ENABLE_COS_COMPRESSION_METRICS?: string;
   CACHE_DIR?: string;
   CACHE_MAX_SIZE_MB?: string;
   CACHE_TTL_HOURS?: string;

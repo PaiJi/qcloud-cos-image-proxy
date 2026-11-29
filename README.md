@@ -104,6 +104,8 @@ corepack enable
 yarn
 # 开发
 yarn dev
-# 构建
-yarn build
+# 类型检查
+yarn typecheck
+# 启动
+yarn start
 ```

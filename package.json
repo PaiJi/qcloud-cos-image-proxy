@@ -3,23 +3,21 @@
   "version": "1.0.3",
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "build": "tsc",
-    "start": "node dist/index.js",
-    "tsx:start": "tsx src/index.ts"
+    "dev": "node --watch --import ./src/instrument.ts src/index.ts",
+    "typecheck": "tsc",
+    "start": "node --import ./src/instrument.ts src/index.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^1.19.7",
-    "@sentry/node": "^10.32.1",
-    "@sentry/profiling-node": "^10.32.1",
-    "cos-nodejs-sdk-v5": "^2.15.4",
-    "dotenv": "^17.2.3",
-    "hono": "^4.11.3"
+    "@hono/node-server": "^2.1.11",
+    "@sentry/node": "^11.20.0",
+    "@sentry/profiling-node": "^11.20.0",
+    "cos-nodejs-sdk-v5": "^3.0.0",
+    "dotenv": "^18.0.10",
+    "hono": "^4.13.23"
   },
   "devDependencies": {
-    "@types/node": "^24.10.4",
-    "tsx": "^4.21.0",
-    "typescript": "^5.9.3"
+    "@types/node": "^24.19.4",
+    "typescript": "^7.0.2"
   },
-  "packageManager": "yarn@4.10.2"
+  "packageManager": "yarn@4.19.0"
 }

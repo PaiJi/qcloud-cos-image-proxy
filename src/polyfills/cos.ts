@@ -2,9 +2,9 @@ import COS from "cos-nodejs-sdk-v5";
 import { env } from "hono/adapter";
 import "dotenv/config";
 
-import { Context, Env } from "hono";
-import { BlankInput } from "hono/types";
-import { NodeJSEnv } from "@/types/env";
+import type { Context, Env } from "hono";
+import type { BlankInput } from "hono/types";
+import type { NodeJSEnv } from "../types/env.ts";
 
 export async function fetchCOSObject(
   url: string,

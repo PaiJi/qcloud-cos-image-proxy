@@ -6,9 +6,6 @@ import "dotenv/config";
 // Ensure to call this before importing any other modules!
 Sentry.init({
   dsn: process.env.SENTRY_DSN,
-  // Adds request headers and IP for users, for more info visit:
-  // https://docs.sentry.io/platforms/javascript/guides/hono/configuration/options/#sendDefaultPii
-  sendDefaultPii: true,
   //  profiling
   integrations: [
     // Add our Profiling integration
@@ -24,15 +21,9 @@ Sentry.init({
   tracesSampleRate: 1.0,
   //  performance
   //  profiling
-  // Set profilesSampleRate to 1.0 to profile 100%
-  // of sampled transactions.
-  // This is relative to tracesSampleRate
-  // Learn more at
-  // https://docs.sentry.io/platforms/javascript/guides/hono/configuration/options/#profilesSampleRate
-  profilesSampleRate: 1.0,
+  // Set profileSessionSampleRate to 1.0 to profile 100%
+  // of profiling sessions, automatically tied to sampled traces.
+  profileSessionSampleRate: 1.0,
+  profileLifecycle: "trace",
   //  profiling
-  //  logs
-  // Enable logs to be sent to Sentry
-  enableLogs: true,
-  //  logs
 });

@@ -12,6 +12,15 @@ import {
   MAX_IMAGE_QUALITY,
   UPSTREAM_TIMEOUT_MS,
 } from "../const/image.ts";
+import {
+  ConcurrencyLimiter,
+  PayloadTooLargeError,
+  QueueFullError,
+  RequestAbortedError,
+  compressImageLocally,
+  readBodyWithLimit,
+  shouldTriggerLocalFallback,
+} from "./sharp-fallback.ts";
 
 const POSITIVE_INT_REGEX = /^[1-9]\d*$/;
 const NON_NEGATIVE_INT_REGEX = /^(0|[1-9]\d*)$/;
@@ -104,10 +113,11 @@ export function parseImageParams(
   searchParams: URLSearchParams,
   options: {
     defaultFormat: string | null;
+    defaultQuality?: string | null;
     allowPaidFeatures: boolean;
   }
 ): ParsedImageParams {
-  const { defaultFormat, allowPaidFeatures } = options;
+  const { defaultFormat, defaultQuality = null, allowPaidFeatures } = options;
   const allowedFormats = allowPaidFeatures
     ? ALL_OUTPUT_FORMAT_SET
     : FREE_OUTPUT_FORMAT_SET;
@@ -136,7 +146,7 @@ export function parseImageParams(
     height = rawH;
   }
 
-  let quality: string | null = null;
+  let quality: string | null = defaultQuality;
   if (searchParams.has("q")) {
     const rawQ = searchParams.get("q") ?? "";
     if (rawQ.toLowerCase() === "auto") {
@@ -231,12 +241,22 @@ export function buildCOSQuery({
   return { queryString, queryRecord };
 }
 
+export type LocalFallbackConfig = {
+  enabled: boolean;
+  sizeThresholdBytes: number;
+  maxInputBytes: number;
+  defaultQuality: number;
+  limiter: ConcurrencyLimiter;
+};
+
 export async function fetchCOSObject({
   url,
   method,
   objectKey,
   queryRecord,
   ext,
+  params,
+  fallback,
   version,
   c,
 }: {
@@ -245,6 +265,8 @@ export async function fetchCOSObject({
   objectKey: string;
   queryRecord: Record<string, string>;
   ext: string;
+  params: ImageParams;
+  fallback: LocalFallbackConfig;
   version: string;
   c: Context<Env, "*", BlankInput>;
 }) {
@@ -311,6 +333,101 @@ export async function fetchCOSObject({
     );
   }
 
+  if (fallback.enabled) {
+    const fallbackDecision = shouldTriggerLocalFallback({
+      method,
+      status: response.status,
+      ext,
+      contentTypeHeader: response.headers.get("content-type"),
+      contentLengthHeader: response.headers.get("content-length"),
+      params,
+      sizeThresholdBytes: fallback.sizeThresholdBytes,
+    });
+
+    if (fallbackDecision.shouldFallback) {
+      const upstreamLength = Number(response.headers.get("content-length"));
+      if (
+        Number.isFinite(upstreamLength) &&
+        upstreamLength > fallback.maxInputBytes
+      ) {
+        await response.body?.cancel();
+        return c.json(
+          {
+            message: "Image is too large to process.",
+            requestId: c.get("requestId"),
+            version,
+          },
+          413
+        );
+      }
+
+      let result: { buffer: Buffer; contentType: string };
+      try {
+        result = await fallback.limiter.run(async () => {
+          const inputBuffer = await readBodyWithLimit(
+            response.body,
+            fallback.maxInputBytes
+          );
+          return compressImageLocally(inputBuffer, params, {
+            defaultQuality: fallback.defaultQuality,
+          });
+        }, c.req.raw.signal);
+      } catch (err) {
+        await response.body?.cancel();
+        if (err instanceof PayloadTooLargeError) {
+          return c.json(
+            {
+              message: "Image is too large to process.",
+              requestId: c.get("requestId"),
+              version,
+            },
+            413
+          );
+        }
+        if (err instanceof QueueFullError) {
+          return c.json(
+            {
+              message: "Service busy, please retry later.",
+              requestId: c.get("requestId"),
+              version,
+            },
+            503
+          );
+        }
+        if (err instanceof RequestAbortedError) {
+          return new Response(null, { status: 499 });
+        }
+        throw err;
+      }
+
+      const { buffer, contentType } = result;
+
+      const fallbackHeaders = new Headers();
+      for (const headerName of [
+        "cache-control",
+        "expires",
+        "last-modified",
+        "age",
+        "date",
+      ] as const) {
+        const value = response.headers.get(headerName);
+        if (value !== null) {
+          fallbackHeaders.set(headerName, value);
+        }
+      }
+      fallbackHeaders.set("Content-Type", contentType);
+      fallbackHeaders.set("Content-Length", String(buffer.byteLength));
+      fallbackHeaders.set("Content-Disposition", "inline");
+      fallbackHeaders.set("X-Content-Type-Options", "nosniff");
+      fallbackHeaders.set("X-Image-Processor", "sharp-fallback");
+
+      return new Response(new Uint8Array(buffer), {
+        status: 200,
+        headers: fallbackHeaders,
+      });
+    }
+  }
+
   const newHeaders = new Headers();
   for (const headerName of FORWARDED_RESPONSE_HEADERS) {
     const value = response.headers.get(headerName);
@@ -321,6 +438,7 @@ export async function fetchCOSObject({
 
   newHeaders.set("Content-Disposition", "inline");
   newHeaders.set("X-Content-Type-Options", "nosniff");
+  newHeaders.set("X-Image-Processor", "cos");
 
   const contentType = (
     response.headers.get("content-type") ?? ""

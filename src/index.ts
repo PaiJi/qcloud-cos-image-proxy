@@ -14,8 +14,14 @@ import {
 } from "./polyfills/cos.ts";
 import {
   ALL_OUTPUT_FORMAT_SET,
+  DEFAULT_FALLBACK_MAX_CONCURRENCY,
+  DEFAULT_FALLBACK_MAX_INPUT_MB,
+  DEFAULT_FALLBACK_QUALITY,
+  DEFAULT_FALLBACK_SIZE_THRESHOLD_MB,
   FREE_OUTPUT_FORMAT_SET,
+  MAX_IMAGE_QUALITY,
 } from "./const/image.ts";
+import { ConcurrencyLimiter } from "./polyfills/sharp-fallback.ts";
 
 import type COS from "cos-nodejs-sdk-v5";
 
@@ -63,6 +69,57 @@ function validateStartupConfig() {
     }
   }
 
+  const rawDefaultQuality = process.env.DEFAULT_QUALITY?.trim();
+  let defaultQuality: string | null = null;
+  if (rawDefaultQuality) {
+    if (
+      !/^(0|[1-9]\d*)$/.test(rawDefaultQuality) ||
+      Number(rawDefaultQuality) > MAX_IMAGE_QUALITY
+    ) {
+      throw new Error(
+        `Invalid DEFAULT_QUALITY '${rawDefaultQuality}': must be an integer 0..${MAX_IMAGE_QUALITY}.`
+      );
+    }
+    defaultQuality = rawDefaultQuality;
+  }
+
+  const enableLocalFallback =
+    process.env.ENABLE_LOCAL_FALLBACK?.toLowerCase() !== "false";
+
+  const rawSizeThresholdMb = process.env.FALLBACK_SIZE_THRESHOLD_MB?.trim();
+  const fallbackSizeThresholdMb = rawSizeThresholdMb
+    ? Number(rawSizeThresholdMb)
+    : DEFAULT_FALLBACK_SIZE_THRESHOLD_MB;
+  if (!Number.isFinite(fallbackSizeThresholdMb) || fallbackSizeThresholdMb <= 0) {
+    throw new Error(
+      `Invalid FALLBACK_SIZE_THRESHOLD_MB '${rawSizeThresholdMb}': must be a positive number.`
+    );
+  }
+
+  const rawMaxInputMb = process.env.FALLBACK_MAX_INPUT_MB?.trim();
+  const fallbackMaxInputMb = rawMaxInputMb
+    ? Number(rawMaxInputMb)
+    : DEFAULT_FALLBACK_MAX_INPUT_MB;
+  if (!Number.isFinite(fallbackMaxInputMb) || fallbackMaxInputMb <= 0) {
+    throw new Error(
+      `Invalid FALLBACK_MAX_INPUT_MB '${rawMaxInputMb}': must be a positive number.`
+    );
+  }
+
+  const rawMaxConcurrency = process.env.FALLBACK_MAX_CONCURRENCY?.trim();
+  const fallbackMaxConcurrency = rawMaxConcurrency
+    ? Number(rawMaxConcurrency)
+    : DEFAULT_FALLBACK_MAX_CONCURRENCY;
+  if (
+    !Number.isInteger(fallbackMaxConcurrency) ||
+    fallbackMaxConcurrency < 1 ||
+    fallbackMaxConcurrency > 64
+  ) {
+    throw new Error(
+      `Invalid FALLBACK_MAX_CONCURRENCY '${rawMaxConcurrency}': must be an integer 1..64.`
+    );
+  }
+
   const rawPort = process.env.PORT?.trim();
   const port = rawPort ? Number(rawPort) : 3000;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -73,11 +130,22 @@ function validateStartupConfig() {
     bucketUrl,
     allowPaidFeatures,
     defaultFormat,
+    defaultQuality,
+    enableLocalFallback,
+    fallbackSizeThresholdBytes: Math.round(
+      fallbackSizeThresholdMb * 1024 * 1024
+    ),
+    fallbackMaxInputBytes: Math.round(fallbackMaxInputMb * 1024 * 1024),
+    fallbackQuality: defaultQuality
+      ? Math.max(1, Number(defaultQuality))
+      : DEFAULT_FALLBACK_QUALITY,
+    fallbackMaxConcurrency,
     port,
   };
 }
 
 const config = validateStartupConfig();
+const fallbackLimiter = new ConcurrencyLimiter(config.fallbackMaxConcurrency);
 
 const app = new Hono();
 
@@ -117,6 +185,7 @@ app.get("*", async (c) => {
 
   const parsedParams = parseImageParams(originUrl.searchParams, {
     defaultFormat: config.defaultFormat,
+    defaultQuality: config.defaultQuality,
     allowPaidFeatures: config.allowPaidFeatures,
   });
   if (!parsedParams.ok) {
@@ -141,6 +210,14 @@ app.get("*", async (c) => {
     objectKey: pathValidation.decodedPathname,
     queryRecord,
     ext: pathValidation.ext,
+    params: parsedParams.params,
+    fallback: {
+      enabled: config.enableLocalFallback,
+      sizeThresholdBytes: config.fallbackSizeThresholdBytes,
+      maxInputBytes: config.fallbackMaxInputBytes,
+      defaultQuality: config.fallbackQuality,
+      limiter: fallbackLimiter,
+    },
     version,
     c,
   });

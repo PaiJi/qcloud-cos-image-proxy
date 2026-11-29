@@ -38,7 +38,12 @@ docker run -d \
 | `COS_SECRET_ID` | 是 | - | 腾讯云 COS SecretId（建议仅授予目标桶只读 `GetObject` 权限） |
 | `COS_SECRET_KEY` | 是 | - | 腾讯云 COS SecretKey |
 | `DEFAULT_FORMAT` | 否 | - | 默认输出图片格式（Docker 镜像默认为 `jpg`） |
+| `DEFAULT_QUALITY` | 否 | - | 默认压缩质量 `0`–`100`（Docker 镜像默认为 `85`，同时作用于 COS 质量参数与本地兜底压缩） |
 | `ALLOW_PAID_FEATURES` | 否 | `true` | 设为 `false` 时禁用付费功能（`q=auto` 极智压缩及 `avif`/`heif`/`heic`/`tif`/`tiff`/`bmp` 等格式），仅允许免费基础格式 `jpg`/`jpeg`/`png`/`gif`/`webp` |
+| `ENABLE_LOCAL_FALLBACK` | 否 | `true` | 是否启用本地 `sharp` 兜底压缩（仅当 COS 返回格式未生效或体积超过阈值时触发；响应头 `X-Image-Processor` 可区分 `cos` 与 `sharp-fallback`） |
+| `FALLBACK_SIZE_THRESHOLD_MB` | 否 | `2` | 触发本地兜底压缩的响应体积阈值（MB） |
+| `FALLBACK_MAX_INPUT_MB` | 否 | `50` | 本地兜底允许拉取的最大原图体积（MB），超过直接返回 `413` 防止撑爆内存 |
+| `FALLBACK_MAX_CONCURRENCY` | 否 | `4` | 本地兜底压缩的最大并发任务数（`1`–`64`） |
 | `PORT` | 否 | `3000` | 服务监听端口 |
 | `SENTRY_DSN` | 否 | - | Sentry DSN |
 

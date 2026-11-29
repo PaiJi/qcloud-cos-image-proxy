@@ -44,6 +44,8 @@ docker run -d \
 | `FALLBACK_SIZE_THRESHOLD_MB` | 否 | `2` | 触发本地兜底压缩的响应体积阈值（MB） |
 | `FALLBACK_MAX_INPUT_MB` | 否 | `50` | 本地兜底允许拉取的最大原图体积（MB），超过直接返回 `413` 防止撑爆内存 |
 | `FALLBACK_MAX_CONCURRENCY` | 否 | `4` | 本地兜底压缩的最大并发任务数（`1`–`64`） |
+| `LOG_LEVEL` | 否 | `info` | Pino 结构化 JSON 日志级别（`debug`/`info`/`warn`/`error`），兼容 VictoriaLogs / Loki |
+| `METRICS_PORT` | 否 | - | 可选独立 Prometheus `/metrics` 端口（如 `9091`），建议仅映射至 `127.0.0.1` 供 VictoriaMetrics / Prometheus 内网抓取 |
 | `PORT` | 否 | `3000` | 服务监听端口 |
 | `SENTRY_DSN` | 否 | - | Sentry DSN |
 

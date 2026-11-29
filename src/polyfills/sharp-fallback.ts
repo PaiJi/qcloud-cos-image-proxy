@@ -66,10 +66,20 @@ export class ConcurrencyLimiter {
   private readonly queue: QueueEntry[] = [];
   private readonly maxConcurrency: number;
   private readonly maxQueueSize: number;
+  private readonly onStateChange?: (active: number, queued: number) => void;
 
-  constructor(maxConcurrency: number, maxQueueSize = maxConcurrency * 4) {
+  constructor(
+    maxConcurrency: number,
+    maxQueueSize = maxConcurrency * 4,
+    onStateChange?: (active: number, queued: number) => void
+  ) {
     this.maxConcurrency = maxConcurrency;
     this.maxQueueSize = maxQueueSize;
+    this.onStateChange = onStateChange;
+  }
+
+  private notify() {
+    this.onStateChange?.(this.active, this.queue.length);
   }
 
   async run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -89,6 +99,7 @@ export class ConcurrencyLimiter {
           const idx = this.queue.indexOf(entry);
           if (idx !== -1) {
             this.queue.splice(idx, 1);
+            this.notify();
           }
           entry.cleanup();
           reject(new RequestAbortedError());
@@ -104,15 +115,18 @@ export class ConcurrencyLimiter {
 
         signal?.addEventListener("abort", onAbort, { once: true });
         this.queue.push(entry);
+        this.notify();
       });
     }
 
     this.active++;
+    this.notify();
     try {
       return await task();
     } finally {
       this.active--;
       const next = this.queue.shift();
+      this.notify();
       if (next) {
         next.cleanup();
         next.resolve();

@@ -9,6 +9,8 @@ export type NodeJSEnv = {
   FALLBACK_SIZE_THRESHOLD_MB?: string;
   FALLBACK_MAX_INPUT_MB?: string;
   FALLBACK_MAX_CONCURRENCY?: string;
+  LOG_LEVEL?: string;
+  METRICS_PORT?: string;
   PORT?: string;
   SENTRY_DSN?: string;
 };

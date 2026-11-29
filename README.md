@@ -99,10 +99,10 @@ docker compose up -d
 | `DEFAULT_FORMAT`             | 否   | -                      | 默认输出图片格式（Docker 镜像默认为 `webp`）                                                                                                          |
 | `DEFAULT_QUALITY`            | 否   | -                      | 默认压缩质量 `0`–`100`（Docker 镜像默认为 `85`，同时作用于 COS 质量参数与本地兜底压缩）                                                               |
 | `ALLOW_PAID_FEATURES`        | 否   | `true`                 | 设为 `false` 时禁用付费功能（`q=auto` 极智压缩及 `avif`/`heif`/`heic`/`tif`/`tiff`/`bmp` 等格式），仅允许免费基础格式 `jpg`/`jpeg`/`png`/`gif`/`webp` |
-| `ENABLE_LOCAL_FALLBACK`      | 否   | `true`                 | 是否启用本地 `sharp` 兜底压缩（仅当 COS 返回格式未生效或体积超过阈值时触发）                                                                          |
-| `FALLBACK_SIZE_THRESHOLD_MB` | 否   | `2`                    | 触发本地兜底压缩的响应体积阈值（MB）                                                                                                                  |
+| `ENABLE_LOCAL_FALLBACK`      | 否   | `true`                 | 是否启用本地 `sharp` 兜底压缩（COS 返回格式未生效，或非目标有损格式体积超过阈值时触发；内置 Singleflight 并发合并、防膨胀回退与 64M 像素上限保护） |
+| `FALLBACK_SIZE_THRESHOLD_MB` | 否   | `2`                    | 触发本地兜底压缩的响应体积阈值（MB，若 COS 已返回目标有损格式 `webp`/`avif`/`jpeg` 则跳过二次重压）                                                    |
 | `FALLBACK_MAX_INPUT_MB`      | 否   | `50`                   | 本地兜底允许拉取的最大原图体积（MB），超过直接返回 `413` 防止撑爆内存                                                                                 |
-| `FALLBACK_MAX_CONCURRENCY`   | 否   | `4`                    | 本地兜底压缩的最大并发任务数（`1`–`64`，排队满时返回 `503`）                                                                                          |
+| `FALLBACK_MAX_CONCURRENCY`   | 否   | `2`                    | 本地兜底压缩的最大并发任务数（`1`–`64`，排队满时返回 `503`）                                                                                          |
 | `ENABLE_DISK_CACHE`          | 否   | `true`                 | 是否启用本地磁盘 LRU + TTL 缓存                                                                                                                       |
 | `CACHE_DIR`                  | 否   | `/tmp/cos-image-cache` | 本地磁盘缓存目录（Docker 生产建议挂载持久卷至 `/data/cache`）                                                                                         |
 | `CACHE_MAX_SIZE_MB`          | 否   | `2048`                 | 本地磁盘缓存最大容量（MB），超出后按 LRU 自动淘汰                                                                                                     |
@@ -138,7 +138,7 @@ docker compose up -d
 
 - **响应头标识**：
   - `X-Image-Processor`：`cos`（COS 数据万象直出）或 `sharp-fallback`（本地 `sharp` 兜底压缩）
-  - `X-Image-Cache`：`HIT`（命中磁盘缓存）、`MISS`（回源处理）或 `BYPASS`（未启用缓存 / `HEAD` / `Range` 请求）
+  - `X-Image-Cache`：`HIT`（命中磁盘缓存）、`MISS`（回源处理）、`COALESCED`（并发合并复用进行中的兜底任务）或 `BYPASS`（未启用缓存 / `HEAD` / `Range` 请求）
 - **结构化日志**：输出单行 JSON（含 `msg`、`level`、`request_id`、`method`、`path`、`status`、`duration_ms`、`processor`、`cache_status`、`response_bytes`、`oversized` 及 COS 压缩率采样日志 `cos_compression_measured`），可直接对接 Alloy + VictoriaLogs / Loki。
 - **Prometheus 指标**：设置 `METRICS_PORT` 后，在 `http://127.0.0.1:<METRICS_PORT>/metrics` 暴露 Node.js 运行指标及 `image_proxy_requests_total`、`image_proxy_request_duration_seconds`、`image_proxy_response_bytes`、`image_proxy_oversized_responses_total`、`image_proxy_cos_bytes_*`、`image_proxy_fallback_*`、`image_proxy_cache_*` 等业务指标。
 

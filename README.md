@@ -1,12 +1,23 @@
+<div align="center">
+
 # Qcloud COS Image Proxy
 
-![Docker Image Size (latest by date)](https://img.shields.io/docker/image-size/paiji/qcloud-cos-image-proxy/latest)
-![Docker Pulls](https://img.shields.io/docker/pulls/paiji/qcloud-cos-image-proxy)
-![Docker Stars](https://img.shields.io/docker/stars/paiji/qcloud-cos-image-proxy)
-[![CI](https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/ci.yml)
-[![DockerHub Publish](https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/docker-publish.yml)
-
 一个使用 `Hono` 来反代 腾讯云对象存储(COS) 且重写图片处理参数的轻量代理！
+
+<p>
+  <a href="https://github.com/PaiJi/qcloud-cos-image-proxy/tags"><img src="https://img.shields.io/github/v/tag/PaiJi/qcloud-cos-image-proxy?label=version&color=2563eb" alt="Version" /></a>
+  <a href="https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/ci.yml"><img src="https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/docker-publish.yml"><img src="https://github.com/PaiJi/qcloud-cos-image-proxy/actions/workflows/docker-publish.yml/badge.svg" alt="DockerHub Publish" /></a>
+  <a href="https://github.com/PaiJi/qcloud-cos-image-proxy/blob/main/LICENSE"><img src="https://img.shields.io/github/license/PaiJi/qcloud-cos-image-proxy" alt="License" /></a>
+</p>
+
+<p>
+  <a href="https://hub.docker.com/r/paiji/qcloud-cos-image-proxy"><img src="https://img.shields.io/docker/image-size/paiji/qcloud-cos-image-proxy/latest?logo=docker&logoColor=white" alt="Docker Image Size" /></a>
+  <a href="https://hub.docker.com/r/paiji/qcloud-cos-image-proxy"><img src="https://img.shields.io/docker/pulls/paiji/qcloud-cos-image-proxy?logo=docker&logoColor=white" alt="Docker Pulls" /></a>
+  <a href="https://hub.docker.com/r/paiji/qcloud-cos-image-proxy"><img src="https://img.shields.io/docker/stars/paiji/qcloud-cos-image-proxy?logo=docker&logoColor=white" alt="Docker Stars" /></a>
+</p>
+
+</div>
 
 ## 核心特性
 

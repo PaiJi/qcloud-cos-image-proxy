@@ -1,7 +1,6 @@
 import * as Sentry from "@sentry/node";
 //  profiling
 import { nodeProfilingIntegration } from "@sentry/profiling-node";
-import "dotenv/config";
 
 //  profiling
 // Ensure to call this before importing any other modules!

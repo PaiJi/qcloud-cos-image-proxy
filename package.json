@@ -7,8 +7,8 @@
     "#*": "./src/*"
   },
   "scripts": {
-    "dev": "node --watch --import ./src/instrument.ts src/index.ts",
-    "start": "node --import ./src/instrument.ts src/index.ts",
+    "dev": "node --watch --env-file-if-exists=.env --import ./src/instrument.ts src/index.ts",
+    "start": "node --env-file-if-exists=.env --import ./src/instrument.ts src/index.ts",
     "typecheck": "tsc",
     "lint": "biome check .",
     "format": "biome check --write .",
@@ -19,7 +19,6 @@
     "@sentry/node": "^11.20.0",
     "@sentry/profiling-node": "^11.20.0",
     "cos-nodejs-sdk-v5": "^3.0.0",
-    "dotenv": "^18.0.10",
     "hono": "^4.13.23",
     "pino": "^10.4.0",
     "prom-client": "^15.1.3",

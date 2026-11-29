@@ -1039,15 +1039,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"dotenv@npm:^18.0.10":
-  version: 18.0.10
-  resolution: "dotenv@npm:18.0.10"
-  bin:
-    dotenv: dist/cli.cjs
-  checksum: 10c0/f07945aeb35f78fe54495025fb10c155cbefa15bdd04a4063aba8519d2756c647ce43f3e0cacbab1e5a7200376f740cbe3e4e7432571ecf4d99eeade7c1dd3a7
-  languageName: node
-  linkType: hard
-
 "dunder-proto@npm:^1.0.1":
   version: 1.0.1
   resolution: "dunder-proto@npm:1.0.1"
@@ -1652,7 +1643,6 @@ __metadata:
     "@sentry/profiling-node": "npm:^11.20.0"
     "@types/node": "npm:^24.19.4"
     cos-nodejs-sdk-v5: "npm:^3.0.0"
-    dotenv: "npm:^18.0.10"
     hono: "npm:^4.13.23"
     pino: "npm:^10.4.0"
     prom-client: "npm:^15.1.3"

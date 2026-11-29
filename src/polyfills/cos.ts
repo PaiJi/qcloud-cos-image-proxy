@@ -1,17 +1,253 @@
 import COS from "cos-nodejs-sdk-v5";
 import { env } from "hono/adapter";
-import "dotenv/config";
 
 import type { Context, Env } from "hono";
 import type { BlankInput } from "hono/types";
 import type { NodeJSEnv } from "../types/env.ts";
+import {
+  ALL_OUTPUT_FORMAT_SET,
+  ALLOWED_SOURCE_EXTENSIONS,
+  FREE_OUTPUT_FORMAT_SET,
+  MAX_IMAGE_DIMENSION,
+  MAX_IMAGE_QUALITY,
+  UPSTREAM_TIMEOUT_MS,
+} from "../const/image.ts";
 
-export async function fetchCOSObject(
-  url: string,
-  method: COS.Method,
-  objectKey: string,
-  c: Context<Env, "*", BlankInput>
-) {
+const POSITIVE_INT_REGEX = /^[1-9]\d*$/;
+const NON_NEGATIVE_INT_REGEX = /^(0|[1-9]\d*)$/;
+const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+
+const FORWARDED_REQUEST_HEADERS = [
+  "if-none-match",
+  "if-modified-since",
+  "range",
+  "if-range",
+] as const;
+
+const FORWARDED_RESPONSE_HEADERS = [
+  "content-type",
+  "content-length",
+  "etag",
+  "last-modified",
+  "cache-control",
+  "expires",
+  "accept-ranges",
+  "content-range",
+  "age",
+  "date",
+] as const;
+
+export type ValidatedPathname =
+  | { ok: true; decodedPathname: string; ext: string }
+  | { ok: false; reason: string };
+
+export function validatePathname(pathname: string): ValidatedPathname {
+  if (
+    !pathname ||
+    !pathname.startsWith("/") ||
+    pathname.endsWith("/") ||
+    pathname.includes("\\") ||
+    CONTROL_CHAR_REGEX.test(pathname)
+  ) {
+    return { ok: false, reason: "Invalid path" };
+  }
+
+  let decodedPathname: string;
+  try {
+    decodedPathname = decodeURIComponent(pathname);
+  } catch {
+    return { ok: false, reason: "Malformed URL encoding" };
+  }
+
+  if (
+    decodedPathname.includes("\\") ||
+    CONTROL_CHAR_REGEX.test(decodedPathname)
+  ) {
+    return { ok: false, reason: "Invalid characters in path" };
+  }
+
+  const segments = decodedPathname.split("/").slice(1);
+  if (
+    segments.length === 0 ||
+    segments.some((seg) => seg === "" || seg === "." || seg === "..")
+  ) {
+    return { ok: false, reason: "Invalid path segment" };
+  }
+
+  const filename = segments[segments.length - 1];
+  const lastDot = filename.lastIndexOf(".");
+  if (lastDot <= 0 || lastDot === filename.length - 1) {
+    return { ok: false, reason: "Missing file extension" };
+  }
+
+  const ext = filename.slice(lastDot + 1).toLowerCase();
+  if (!ALLOWED_SOURCE_EXTENSIONS.has(ext)) {
+    return { ok: false, reason: "Unsupported file extension" };
+  }
+
+  return { ok: true, decodedPathname, ext };
+}
+
+export type ImageParams = {
+  width: string | null;
+  height: string | null;
+  quality: string | null;
+  format: string | null;
+  dependOn: "width" | "height" | undefined;
+};
+
+export type ParsedImageParams =
+  | { ok: true; params: ImageParams }
+  | { ok: false; error: string };
+
+export function parseImageParams(
+  searchParams: URLSearchParams,
+  options: {
+    defaultFormat: string | null;
+    allowPaidFeatures: boolean;
+  }
+): ParsedImageParams {
+  const { defaultFormat, allowPaidFeatures } = options;
+  const allowedFormats = allowPaidFeatures
+    ? ALL_OUTPUT_FORMAT_SET
+    : FREE_OUTPUT_FORMAT_SET;
+
+  let width: string | null = null;
+  if (searchParams.has("w")) {
+    const rawW = searchParams.get("w") ?? "";
+    if (!POSITIVE_INT_REGEX.test(rawW) || Number(rawW) > MAX_IMAGE_DIMENSION) {
+      return {
+        ok: false,
+        error: `Invalid 'w' parameter: must be an integer between 1 and ${MAX_IMAGE_DIMENSION}.`,
+      };
+    }
+    width = rawW;
+  }
+
+  let height: string | null = null;
+  if (searchParams.has("h")) {
+    const rawH = searchParams.get("h") ?? "";
+    if (!POSITIVE_INT_REGEX.test(rawH) || Number(rawH) > MAX_IMAGE_DIMENSION) {
+      return {
+        ok: false,
+        error: `Invalid 'h' parameter: must be an integer between 1 and ${MAX_IMAGE_DIMENSION}.`,
+      };
+    }
+    height = rawH;
+  }
+
+  let quality: string | null = null;
+  if (searchParams.has("q")) {
+    const rawQ = searchParams.get("q") ?? "";
+    if (rawQ.toLowerCase() === "auto") {
+      if (!allowPaidFeatures) {
+        return {
+          ok: false,
+          error: "Parameter 'q=auto' (imageSlim) is disabled.",
+        };
+      }
+      quality = "auto";
+    } else if (
+      !NON_NEGATIVE_INT_REGEX.test(rawQ) ||
+      Number(rawQ) > MAX_IMAGE_QUALITY
+    ) {
+      return {
+        ok: false,
+        error: `Invalid 'q' parameter: must be an integer between 0 and ${MAX_IMAGE_QUALITY}${allowPaidFeatures ? " or 'auto'" : ""}.`,
+      };
+    } else {
+      quality = rawQ;
+    }
+  }
+
+  let format: string | null = defaultFormat;
+  if (searchParams.has("f")) {
+    const rawF = (searchParams.get("f") ?? "").toLowerCase();
+    if (!allowedFormats.has(rawF)) {
+      return {
+        ok: false,
+        error: `Invalid or disallowed 'f' parameter: '${rawF}'.`,
+      };
+    }
+    format = rawF;
+  }
+
+  let dependOn: "width" | "height" | undefined = undefined;
+  if (searchParams.has("dependOn")) {
+    const rawDependOn = searchParams.get("dependOn") ?? "";
+    if (rawDependOn !== "width" && rawDependOn !== "height") {
+      return {
+        ok: false,
+        error: "Invalid 'dependOn' parameter: must be 'width' or 'height'.",
+      };
+    }
+    dependOn = rawDependOn;
+  }
+
+  return {
+    ok: true,
+    params: { width, height, quality, format, dependOn },
+  };
+}
+
+export function buildCOSQuery({
+  format,
+  width,
+  height,
+  dependOn,
+  quality,
+}: ImageParams): { queryString: string; queryRecord: Record<string, string> } {
+  const queryParams: string[] = [];
+
+  if (width && height) {
+    queryParams.push(
+      (dependOn || "height") === "height"
+        ? `imageMogr2/thumbnail/${width}x${height}/ignore-error/1`
+        : `imageMogr2/thumbnail/!${width}x${height}r/ignore-error/1`
+    );
+  } else if (height) {
+    queryParams.push(`imageMogr2/thumbnail/x${height}/ignore-error/1`);
+  } else if (width) {
+    queryParams.push(`imageMogr2/thumbnail/${width}x/ignore-error/1`);
+  }
+
+  if (quality) {
+    queryParams.push(
+      quality !== "auto"
+        ? `imageMogr2/quality/${quality}/ignore-error/1/minisize/1`
+        : "imageSlim"
+    );
+  }
+
+  if (format) {
+    queryParams.push(`imageMogr2/format/${format}/minisize/1/ignore-error/1`);
+  }
+
+  const queryString = queryParams.join("|");
+  const queryRecord: Record<string, string> = queryString
+    ? { [queryString]: "" }
+    : {};
+
+  return { queryString, queryRecord };
+}
+
+export async function fetchCOSObject({
+  url,
+  method,
+  objectKey,
+  queryRecord,
+  ext,
+  version,
+  c,
+}: {
+  url: string;
+  method: COS.Method;
+  objectKey: string;
+  queryRecord: Record<string, string>;
+  ext: string;
+  version: string;
+  c: Context<Env, "*", BlankInput>;
+}) {
   const { COS_SECRET_ID, COS_SECRET_KEY, BUCKET_URL } = env<NodeJSEnv>(c);
 
   const authToken = COS.getAuthorization({
@@ -19,95 +255,93 @@ export async function fetchCOSObject(
     SecretKey: COS_SECRET_KEY,
     Method: method,
     Key: objectKey,
-    // Expires: 60,
-    Query: {},
-    Headers: {},
-  });
-
-  const response = await fetch(url, {
-    headers: {
-      ...c.req.header,
-      Host: BUCKET_URL,
-      authorization: authToken,
+    Query: queryRecord,
+    Headers: {
+      host: BUCKET_URL,
     },
   });
 
+  const requestHeaders: Record<string, string> = {
+    Host: BUCKET_URL,
+    authorization: authToken,
+  };
+
+  for (const headerName of FORWARDED_REQUEST_HEADERS) {
+    const value = c.req.header(headerName);
+    if (value) {
+      requestHeaders[headerName] = value;
+    }
+  }
+
+  const response = await fetch(url, {
+    method,
+    headers: requestHeaders,
+    signal: AbortSignal.any([
+      c.req.raw.signal,
+      AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    ]),
+  });
+
   if (response.status === 404) {
+    await response.body?.cancel();
     return c.notFound();
   }
 
-  const newHeaders = new Headers(response.headers);
-  newHeaders.set("Content-Disposition", "inline");
+  if (response.status === 403) {
+    await response.body?.cancel();
+    return c.json(
+      {
+        message: "Forbidden.",
+        requestId: c.get("requestId"),
+        version,
+      },
+      403
+    );
+  }
 
-  const newResponse = new Response(response.body, {
+  if (response.status >= 400) {
+    await response.body?.cancel();
+    return c.json(
+      {
+        message: "Upstream error.",
+        requestId: c.get("requestId"),
+        version,
+      },
+      502
+    );
+  }
+
+  const newHeaders = new Headers();
+  for (const headerName of FORWARDED_RESPONSE_HEADERS) {
+    const value = response.headers.get(headerName);
+    if (value !== null) {
+      newHeaders.set(headerName, value);
+    }
+  }
+
+  newHeaders.set("Content-Disposition", "inline");
+  newHeaders.set("X-Content-Type-Options", "nosniff");
+
+  const contentType = (
+    response.headers.get("content-type") ?? ""
+  ).toLowerCase();
+  if (
+    ext === "svg" ||
+    contentType.includes("svg") ||
+    contentType.includes("html") ||
+    contentType.includes("xml")
+  ) {
+    newHeaders.set("Content-Security-Policy", "default-src 'none'; sandbox");
+  }
+
+  const isBodyless = response.status === 304 || method.toUpperCase() === "HEAD";
+  if (isBodyless) {
+    await response.body?.cancel();
+  }
+
+  return new Response(isBodyless ? null : response.body, {
     status: response.status,
     statusText: response.statusText,
     headers: newHeaders,
   });
-  return newResponse;
-}
-
-export function buildURL({
-  url,
-  format,
-  width,
-  height,
-  dependOn,
-  quality,
-}: {
-  url: URL;
-  format: string | null;
-  width?: string | null;
-  height?: string | null;
-  dependOn?: "width" | "height";
-  quality?: string | null;
-}) {
-  const queryParams = [];
-
-  const widthBuilder = (width: string) =>
-    `imageMogr2/thumbnail/${width}x/ignore-error/1`;
-  const heightBuilder = (height: string) =>
-    `imageMogr2/thumbnail/x${height}/ignore-error/1`;
-  const widthAndHeightBuilder = (
-    width: string,
-    height: string,
-    dependOn: "width" | "height"
-  ) =>
-    dependOn === "height"
-      ? `imageMogr2/thumbnail/${width}x${height}/ignore-error/1`
-      : `imageMogr2/thumbnail/!${width}x${height}r/ignore-error/1`;
-  const qualityBuilder = (quality: string) =>
-    quality !== "auto"
-      ? `imageMogr2/quality/${quality}/ignore-error/1/minisize/1`
-      : "imageSlim";
-  const formatBuilder = (format: string) =>
-    `imageMogr2/format/${format}/minisize/1/ignore-error/1`;
-
-  if (width && height) {
-    queryParams.push(
-      widthAndHeightBuilder(width, height, dependOn || "height")
-    );
-  } else if (height) {
-    queryParams.push(heightBuilder(height));
-  } else if (width) {
-    queryParams.push(widthBuilder(width));
-  }
-
-  if (quality) {
-    queryParams.push(qualityBuilder(quality));
-  }
-
-  if (format) {
-    queryParams.push(formatBuilder(format));
-  }
-
-  const finalQueryParams = queryParams.join("|");
-  // remove search params.
-  url.search = "";
-  const pathname = url.pathname;
-  const finalPathname = `${pathname}${
-    finalQueryParams.length ? `?${finalQueryParams}` : ""
-  }`;
-
-  return finalPathname;
 }

@@ -66,6 +66,32 @@ export const fallbackQueuedGauge = new Gauge({
   registers: [metricsRegistry],
 });
 
+export const cacheRequestsTotal = new Counter({
+  name: "image_proxy_cache_requests_total",
+  help: "Total disk cache lookups by result (hit, miss, bypass)",
+  labelNames: ["result"] as const,
+  registers: [metricsRegistry],
+});
+
+export const cacheBytesGauge = new Gauge({
+  name: "image_proxy_cache_bytes",
+  help: "Current disk space used by the local image cache in bytes",
+  registers: [metricsRegistry],
+});
+
+export const cacheEntriesGauge = new Gauge({
+  name: "image_proxy_cache_entries",
+  help: "Current number of cached images on disk",
+  registers: [metricsRegistry],
+});
+
+export const cacheEvictionsTotal = new Counter({
+  name: "image_proxy_cache_evictions_total",
+  help: "Total disk cache evictions by reason (lru, ttl)",
+  labelNames: ["reason"] as const,
+  registers: [metricsRegistry],
+});
+
 export function startMetricsServer(port: number): http.Server {
   const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && req.url === "/metrics") {

@@ -20,8 +20,10 @@ import {
   shouldTriggerLocalFallback,
 } from "#polyfills/sharp-fallback.ts";
 import type { NodeJSEnv } from "#types/env.ts";
+import { buildCacheKey, type DiskImageCache } from "#utils/disk-cache.ts";
 import { logger } from "#utils/logger.ts";
 import {
+  cacheRequestsTotal,
   fallbackBytesInTotal,
   fallbackBytesOutTotal,
   fallbackDurationSeconds,
@@ -260,6 +262,11 @@ export type LocalFallbackConfig = {
   limiter: ConcurrencyLimiter;
 };
 
+export type DiskCacheRuntime = {
+  instance: DiskImageCache;
+  maxEntryBytes: number;
+};
+
 export async function fetchCOSObject({
   url,
   method,
@@ -268,6 +275,7 @@ export async function fetchCOSObject({
   ext,
   params,
   fallback,
+  cache,
   version,
   c,
 }: {
@@ -278,9 +286,50 @@ export async function fetchCOSObject({
   ext: string;
   params: ImageParams;
   fallback: LocalFallbackConfig;
+  cache: DiskCacheRuntime | null;
   version: string;
   c: Context<Env, "*", BlankInput>;
 }) {
+  const isCacheableRequest =
+    cache !== null && method.toUpperCase() === "GET" && !c.req.header("range");
+  const cacheKey = isCacheableRequest ? buildCacheKey(objectKey, params) : null;
+
+  if (cache && cacheKey) {
+    const cached = await cache.instance.get(cacheKey);
+    if (cached) {
+      cacheRequestsTotal.inc({ result: "hit" });
+      const cachedHeaders = new Headers();
+      cachedHeaders.set("Content-Type", cached.meta.contentType);
+      cachedHeaders.set("Content-Length", String(cached.meta.size));
+      cachedHeaders.set("ETag", cached.meta.etag);
+      if (cached.meta.lastModified) {
+        cachedHeaders.set("Last-Modified", cached.meta.lastModified);
+      }
+      if (cached.meta.cacheControl) {
+        cachedHeaders.set("Cache-Control", cached.meta.cacheControl);
+      }
+      cachedHeaders.set("Content-Disposition", "inline");
+      cachedHeaders.set("X-Content-Type-Options", "nosniff");
+      if (cached.meta.csp) {
+        cachedHeaders.set("Content-Security-Policy", cached.meta.csp);
+      }
+      cachedHeaders.set("X-Image-Processor", cached.meta.processor);
+      cachedHeaders.set("X-Image-Cache", "HIT");
+
+      if (c.req.header("if-none-match") === cached.meta.etag) {
+        return new Response(null, { status: 304, headers: cachedHeaders });
+      }
+
+      return new Response(cache.instance.createWebStream(cached.filePath), {
+        status: 200,
+        headers: cachedHeaders,
+      });
+    }
+    cacheRequestsTotal.inc({ result: "miss" });
+  } else {
+    cacheRequestsTotal.inc({ result: "bypass" });
+  }
+
   const { COS_SECRET_ID, COS_SECRET_KEY, BUCKET_URL } = env<NodeJSEnv>(c);
 
   const authToken = COS.getAuthorization({
@@ -499,6 +548,16 @@ export async function fetchCOSObject({
       fallbackHeaders.set("Content-Disposition", "inline");
       fallbackHeaders.set("X-Content-Type-Options", "nosniff");
       fallbackHeaders.set("X-Image-Processor", "sharp-fallback");
+      fallbackHeaders.set("X-Image-Cache", cacheKey ? "MISS" : "BYPASS");
+
+      if (cache && cacheKey) {
+        void cache.instance.set(cacheKey, buffer, {
+          contentType,
+          lastModified: response.headers.get("last-modified") ?? undefined,
+          cacheControl: response.headers.get("cache-control") ?? undefined,
+          processor: "sharp-fallback",
+        });
+      }
 
       return new Response(new Uint8Array(buffer), {
         status: 200,
@@ -518,25 +577,60 @@ export async function fetchCOSObject({
   newHeaders.set("Content-Disposition", "inline");
   newHeaders.set("X-Content-Type-Options", "nosniff");
   newHeaders.set("X-Image-Processor", "cos");
+  newHeaders.set("X-Image-Cache", cacheKey ? "MISS" : "BYPASS");
 
   const contentType = (
     response.headers.get("content-type") ?? ""
   ).toLowerCase();
+  let csp: string | undefined;
   if (
     ext === "svg" ||
     contentType.includes("svg") ||
     contentType.includes("html") ||
     contentType.includes("xml")
   ) {
-    newHeaders.set("Content-Security-Policy", "default-src 'none'; sandbox");
+    csp = "default-src 'none'; sandbox";
+    newHeaders.set("Content-Security-Policy", csp);
   }
 
   const isBodyless = response.status === 304 || method.toUpperCase() === "HEAD";
   if (isBodyless) {
     await response.body?.cancel();
+    return new Response(null, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: newHeaders,
+    });
   }
 
-  return new Response(isBodyless ? null : response.body, {
+  let clientBody: ReadableStream<Uint8Array> | null = response.body;
+  if (cache && cacheKey && response.status === 200 && response.body) {
+    const upstreamLen = Number(response.headers.get("content-length"));
+    const fitsCache =
+      !Number.isFinite(upstreamLen) || upstreamLen <= cache.maxEntryBytes;
+    if (fitsCache) {
+      const [toClient, toCache] = response.body.tee();
+      clientBody = toClient;
+      void readBodyWithLimit(toCache, cache.maxEntryBytes)
+        .then((buf) =>
+          cache.instance.set(cacheKey, buf, {
+            contentType:
+              response.headers.get("content-type") ??
+              "application/octet-stream",
+            etag: response.headers.get("etag") ?? undefined,
+            lastModified: response.headers.get("last-modified") ?? undefined,
+            cacheControl: response.headers.get("cache-control") ?? undefined,
+            csp,
+            processor: "cos",
+          }),
+        )
+        .catch(() => {
+          // Exceeded maxEntryBytes or stream interrupted; ignore cache write
+        });
+    }
+  }
+
+  return new Response(clientBody, {
     status: response.status,
     statusText: response.statusText,
     headers: newHeaders,

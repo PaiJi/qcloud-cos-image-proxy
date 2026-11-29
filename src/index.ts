@@ -9,6 +9,10 @@ import { HTTPException } from "hono/http-exception";
 import { requestId } from "hono/request-id";
 import {
   ALL_OUTPUT_FORMAT_SET,
+  DEFAULT_CACHE_DIR,
+  DEFAULT_CACHE_MAX_ENTRY_MB,
+  DEFAULT_CACHE_MAX_SIZE_MB,
+  DEFAULT_CACHE_TTL_HOURS,
   DEFAULT_FALLBACK_MAX_CONCURRENCY,
   DEFAULT_FALLBACK_MAX_INPUT_MB,
   DEFAULT_FALLBACK_QUALITY,
@@ -24,8 +28,12 @@ import {
   validatePathname,
 } from "#polyfills/cos.ts";
 import { ConcurrencyLimiter } from "#polyfills/sharp-fallback.ts";
+import { DiskImageCache } from "#utils/disk-cache.ts";
 import { logger } from "#utils/logger.ts";
 import {
+  cacheBytesGauge,
+  cacheEntriesGauge,
+  cacheEvictionsTotal,
   fallbackActiveGauge,
   fallbackQueuedGauge,
   httpRequestDurationSeconds,
@@ -129,6 +137,40 @@ function validateStartupConfig() {
     );
   }
 
+  const enableDiskCache =
+    process.env.ENABLE_DISK_CACHE?.toLowerCase() !== "false";
+  const cacheDir = process.env.CACHE_DIR?.trim() || DEFAULT_CACHE_DIR;
+
+  const rawCacheMaxSizeMb = process.env.CACHE_MAX_SIZE_MB?.trim();
+  const cacheMaxSizeMb = rawCacheMaxSizeMb
+    ? Number(rawCacheMaxSizeMb)
+    : DEFAULT_CACHE_MAX_SIZE_MB;
+  if (!Number.isFinite(cacheMaxSizeMb) || cacheMaxSizeMb <= 0) {
+    throw new Error(
+      `Invalid CACHE_MAX_SIZE_MB '${rawCacheMaxSizeMb}': must be a positive number.`,
+    );
+  }
+
+  const rawCacheTtlHours = process.env.CACHE_TTL_HOURS?.trim();
+  const cacheTtlHours = rawCacheTtlHours
+    ? Number(rawCacheTtlHours)
+    : DEFAULT_CACHE_TTL_HOURS;
+  if (!Number.isFinite(cacheTtlHours) || cacheTtlHours <= 0) {
+    throw new Error(
+      `Invalid CACHE_TTL_HOURS '${rawCacheTtlHours}': must be a positive number.`,
+    );
+  }
+
+  const rawCacheMaxEntryMb = process.env.CACHE_MAX_ENTRY_MB?.trim();
+  const cacheMaxEntryMb = rawCacheMaxEntryMb
+    ? Number(rawCacheMaxEntryMb)
+    : DEFAULT_CACHE_MAX_ENTRY_MB;
+  if (!Number.isFinite(cacheMaxEntryMb) || cacheMaxEntryMb <= 0) {
+    throw new Error(
+      `Invalid CACHE_MAX_ENTRY_MB '${rawCacheMaxEntryMb}': must be a positive number.`,
+    );
+  }
+
   const rawPort = process.env.PORT?.trim();
   const port = rawPort ? Number(rawPort) : 3000;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -166,6 +208,11 @@ function validateStartupConfig() {
       ? Math.max(1, Number(defaultQuality))
       : DEFAULT_FALLBACK_QUALITY,
     fallbackMaxConcurrency,
+    enableDiskCache,
+    cacheDir,
+    cacheMaxBytes: Math.round(cacheMaxSizeMb * 1024 * 1024),
+    cacheTtlMs: Math.round(cacheTtlHours * 3600 * 1000),
+    cacheMaxEntryBytes: Math.round(cacheMaxEntryMb * 1024 * 1024),
     port,
     metricsPort,
   };
@@ -180,6 +227,34 @@ const fallbackLimiter = new ConcurrencyLimiter(
     fallbackQueuedGauge.set(queued);
   },
 );
+
+let diskCache: DiskImageCache | null = null;
+if (config.enableDiskCache) {
+  const candidate = new DiskImageCache({
+    dir: config.cacheDir,
+    maxBytes: config.cacheMaxBytes,
+    ttlMs: config.cacheTtlMs,
+    maxEntryBytes: config.cacheMaxEntryBytes,
+    hooks: {
+      onStatsChange({ bytes, entries }) {
+        cacheBytesGauge.set(bytes);
+        cacheEntriesGauge.set(entries);
+      },
+      onEvict(reason) {
+        cacheEvictionsTotal.inc({ reason });
+      },
+    },
+  });
+  try {
+    await candidate.init();
+    diskCache = candidate;
+  } catch (err) {
+    logger.error(
+      { err, cache_dir: config.cacheDir },
+      "Failed to initialize disk cache; continuing without local disk cache",
+    );
+  }
+}
 
 const app = new Hono();
 
@@ -225,6 +300,7 @@ app.use("*", async (c, next) => {
     status,
     duration_ms: durationMs,
     processor,
+    cache_status: c.res.headers.get("X-Image-Cache") ?? undefined,
     response_bytes: contentLength ? Number(contentLength) : undefined,
     client_ip: clientIp,
     user_agent: c.req.header("user-agent")?.slice(0, 256),
@@ -301,6 +377,9 @@ app.get("*", async (c) => {
       defaultQuality: config.fallbackQuality,
       limiter: fallbackLimiter,
     },
+    cache: diskCache
+      ? { instance: diskCache, maxEntryBytes: config.cacheMaxEntryBytes }
+      : null,
     version,
     c,
   });
@@ -345,6 +424,8 @@ logger.info(
     default_quality: config.defaultQuality,
     allow_paid_features: config.allowPaidFeatures,
     enable_local_fallback: config.enableLocalFallback,
+    enable_disk_cache: Boolean(diskCache),
+    cache_dir: diskCache ? config.cacheDir : null,
   },
   "Qcloud COS image proxy starting",
 );

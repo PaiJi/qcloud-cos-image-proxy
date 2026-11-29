@@ -12,6 +12,22 @@ import {
   MAX_IMAGE_QUALITY,
   UPSTREAM_TIMEOUT_MS,
 } from "../const/image.ts";
+import {
+  ConcurrencyLimiter,
+  PayloadTooLargeError,
+  QueueFullError,
+  RequestAbortedError,
+  compressImageLocally,
+  readBodyWithLimit,
+  shouldTriggerLocalFallback,
+} from "./sharp-fallback.ts";
+import { logger } from "../utils/logger.ts";
+import {
+  fallbackBytesInTotal,
+  fallbackBytesOutTotal,
+  fallbackDurationSeconds,
+  fallbackJobsTotal,
+} from "../utils/metrics.ts";
 
 const POSITIVE_INT_REGEX = /^[1-9]\d*$/;
 const NON_NEGATIVE_INT_REGEX = /^(0|[1-9]\d*)$/;
@@ -104,10 +120,11 @@ export function parseImageParams(
   searchParams: URLSearchParams,
   options: {
     defaultFormat: string | null;
+    defaultQuality?: string | null;
     allowPaidFeatures: boolean;
   }
 ): ParsedImageParams {
-  const { defaultFormat, allowPaidFeatures } = options;
+  const { defaultFormat, defaultQuality = null, allowPaidFeatures } = options;
   const allowedFormats = allowPaidFeatures
     ? ALL_OUTPUT_FORMAT_SET
     : FREE_OUTPUT_FORMAT_SET;
@@ -136,7 +153,7 @@ export function parseImageParams(
     height = rawH;
   }
 
-  let quality: string | null = null;
+  let quality: string | null = defaultQuality;
   if (searchParams.has("q")) {
     const rawQ = searchParams.get("q") ?? "";
     if (rawQ.toLowerCase() === "auto") {
@@ -231,12 +248,22 @@ export function buildCOSQuery({
   return { queryString, queryRecord };
 }
 
+export type LocalFallbackConfig = {
+  enabled: boolean;
+  sizeThresholdBytes: number;
+  maxInputBytes: number;
+  defaultQuality: number;
+  limiter: ConcurrencyLimiter;
+};
+
 export async function fetchCOSObject({
   url,
   method,
   objectKey,
   queryRecord,
   ext,
+  params,
+  fallback,
   version,
   c,
 }: {
@@ -245,6 +272,8 @@ export async function fetchCOSObject({
   objectKey: string;
   queryRecord: Record<string, string>;
   ext: string;
+  params: ImageParams;
+  fallback: LocalFallbackConfig;
   version: string;
   c: Context<Env, "*", BlankInput>;
 }) {
@@ -289,6 +318,14 @@ export async function fetchCOSObject({
 
   if (response.status === 403) {
     await response.body?.cancel();
+    logger.warn(
+      {
+        request_id: c.get("requestId"),
+        path: objectKey,
+        upstream_status: 403,
+      },
+      "Upstream COS returned 403 Forbidden"
+    );
     return c.json(
       {
         message: "Forbidden.",
@@ -301,6 +338,14 @@ export async function fetchCOSObject({
 
   if (response.status >= 400) {
     await response.body?.cancel();
+    logger.warn(
+      {
+        request_id: c.get("requestId"),
+        path: objectKey,
+        upstream_status: response.status,
+      },
+      "Upstream COS returned error status"
+    );
     return c.json(
       {
         message: "Upstream error.",
@@ -309,6 +354,153 @@ export async function fetchCOSObject({
       },
       502
     );
+  }
+
+  if (fallback.enabled) {
+    const fallbackDecision = shouldTriggerLocalFallback({
+      method,
+      status: response.status,
+      ext,
+      contentTypeHeader: response.headers.get("content-type"),
+      contentLengthHeader: response.headers.get("content-length"),
+      params,
+      sizeThresholdBytes: fallback.sizeThresholdBytes,
+    });
+
+    if (fallbackDecision.shouldFallback) {
+      const reason = fallbackDecision.reason;
+      const upstreamLength = Number(response.headers.get("content-length"));
+      if (
+        Number.isFinite(upstreamLength) &&
+        upstreamLength > fallback.maxInputBytes
+      ) {
+        await response.body?.cancel();
+        fallbackJobsTotal.inc({ reason, outcome: "payload_too_large" });
+        logger.warn(
+          {
+            request_id: c.get("requestId"),
+            path: objectKey,
+            fallback_reason: reason,
+            upstream_bytes: upstreamLength,
+          },
+          "Rejected oversized upstream image for local fallback"
+        );
+        return c.json(
+          {
+            message: "Image is too large to process.",
+            requestId: c.get("requestId"),
+            version,
+          },
+          413
+        );
+      }
+
+      const fallbackStart = performance.now();
+      let inputBytes = 0;
+      let result: { buffer: Buffer; contentType: string };
+      try {
+        result = await fallback.limiter.run(async () => {
+          const inputBuffer = await readBodyWithLimit(
+            response.body,
+            fallback.maxInputBytes
+          );
+          inputBytes = inputBuffer.byteLength;
+          return compressImageLocally(inputBuffer, params, {
+            defaultQuality: fallback.defaultQuality,
+          });
+        }, c.req.raw.signal);
+      } catch (err) {
+        await response.body?.cancel();
+        if (err instanceof PayloadTooLargeError) {
+          fallbackJobsTotal.inc({ reason, outcome: "payload_too_large" });
+          logger.warn(
+            {
+              request_id: c.get("requestId"),
+              path: objectKey,
+              fallback_reason: reason,
+            },
+            "Upstream image stream exceeded fallback size limit"
+          );
+          return c.json(
+            {
+              message: "Image is too large to process.",
+              requestId: c.get("requestId"),
+              version,
+            },
+            413
+          );
+        }
+        if (err instanceof QueueFullError) {
+          fallbackJobsTotal.inc({ reason, outcome: "queue_full" });
+          logger.warn(
+            {
+              request_id: c.get("requestId"),
+              path: objectKey,
+              fallback_reason: reason,
+            },
+            "Local sharp fallback queue is full"
+          );
+          return c.json(
+            {
+              message: "Service busy, please retry later.",
+              requestId: c.get("requestId"),
+              version,
+            },
+            503
+          );
+        }
+        if (err instanceof RequestAbortedError) {
+          fallbackJobsTotal.inc({ reason, outcome: "aborted" });
+          return new Response(null, { status: 499 });
+        }
+        fallbackJobsTotal.inc({ reason, outcome: "error" });
+        throw err;
+      }
+
+      const fallbackDurationMs = Math.round(performance.now() - fallbackStart);
+      const { buffer, contentType } = result;
+      fallbackJobsTotal.inc({ reason, outcome: "success" });
+      fallbackDurationSeconds.observe(fallbackDurationMs / 1000);
+      fallbackBytesInTotal.inc(inputBytes);
+      fallbackBytesOutTotal.inc(buffer.byteLength);
+
+      logger.info(
+        {
+          request_id: c.get("requestId"),
+          path: objectKey,
+          fallback_reason: reason,
+          input_bytes: inputBytes,
+          output_bytes: buffer.byteLength,
+          fallback_duration_ms: fallbackDurationMs,
+          output_type: contentType,
+        },
+        "sharp_fallback_completed"
+      );
+
+      const fallbackHeaders = new Headers();
+      for (const headerName of [
+        "cache-control",
+        "expires",
+        "last-modified",
+        "age",
+        "date",
+      ] as const) {
+        const value = response.headers.get(headerName);
+        if (value !== null) {
+          fallbackHeaders.set(headerName, value);
+        }
+      }
+      fallbackHeaders.set("Content-Type", contentType);
+      fallbackHeaders.set("Content-Length", String(buffer.byteLength));
+      fallbackHeaders.set("Content-Disposition", "inline");
+      fallbackHeaders.set("X-Content-Type-Options", "nosniff");
+      fallbackHeaders.set("X-Image-Processor", "sharp-fallback");
+
+      return new Response(new Uint8Array(buffer), {
+        status: 200,
+        headers: fallbackHeaders,
+      });
+    }
   }
 
   const newHeaders = new Headers();
@@ -321,6 +513,7 @@ export async function fetchCOSObject({
 
   newHeaders.set("Content-Disposition", "inline");
   newHeaders.set("X-Content-Type-Options", "nosniff");
+  newHeaders.set("X-Image-Processor", "cos");
 
   const contentType = (
     response.headers.get("content-type") ?? ""

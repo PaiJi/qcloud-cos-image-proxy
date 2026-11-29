@@ -36,3 +36,9 @@ export const ALL_OUTPUT_FORMAT_SET: ReadonlySet<string> = new Set(
 export const MAX_IMAGE_DIMENSION = 10000;
 export const MAX_IMAGE_QUALITY = 100;
 export const UPSTREAM_TIMEOUT_MS = 15_000;
+
+export const DEFAULT_FALLBACK_QUALITY = 85;
+export const DEFAULT_FALLBACK_FORMAT = "webp";
+export const DEFAULT_FALLBACK_SIZE_THRESHOLD_MB = 2;
+export const DEFAULT_FALLBACK_MAX_INPUT_MB = 50;
+export const DEFAULT_FALLBACK_MAX_CONCURRENCY = 4;

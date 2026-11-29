@@ -22,6 +22,7 @@ COPY --chown=hono:nodejs src ./src
 
 ENV NODE_ENV=production
 ENV DEFAULT_FORMAT=jpg
+ENV DEFAULT_QUALITY=85
 
 USER hono
 EXPOSE 3000

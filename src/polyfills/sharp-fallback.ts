@@ -1,5 +1,8 @@
 import sharp from "sharp";
-import { DEFAULT_FALLBACK_FORMAT } from "#const/image.ts";
+import {
+  DEFAULT_FALLBACK_FORMAT,
+  DEFAULT_FALLBACK_MAX_INPUT_PIXELS,
+} from "#const/image.ts";
 import type { ImageParams } from "#polyfills/cos.ts";
 
 // Keep memory usage predictable in containerized environments
@@ -18,6 +21,12 @@ const COMPRESSIBLE_BITMAP_MIMES = new Set([
   "image/x-ms-bmp",
   "image/heif",
   "image/heic",
+]);
+
+const ALREADY_COMPRESSED_MIMES = new Set([
+  "image/webp",
+  "image/avif",
+  "image/jpeg",
 ]);
 
 const FORMAT_TO_MIME: Record<string, string> = {
@@ -52,6 +61,82 @@ export class RequestAbortedError extends Error {
   constructor(message = "Request aborted while waiting in queue.") {
     super(message);
     this.name = "RequestAbortedError";
+  }
+}
+
+export class InputPixelsTooLargeError extends Error {
+  readonly width?: number;
+  readonly height?: number;
+  constructor(message: string, width?: number, height?: number) {
+    super(message);
+    this.name = "InputPixelsTooLargeError";
+    this.width = width;
+    this.height = height;
+  }
+}
+
+export class Singleflight<T> {
+  private readonly inFlight = new Map<string, Promise<T>>();
+
+  get size(): number {
+    return this.inFlight.size;
+  }
+
+  has(key: string): boolean {
+    return this.inFlight.has(key);
+  }
+
+  async run(
+    key: string,
+    task: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<{ value: T; coalesced: boolean }> {
+    if (signal?.aborted) {
+      throw new RequestAbortedError();
+    }
+
+    let promise = this.inFlight.get(key);
+    let coalesced = true;
+
+    if (!promise) {
+      coalesced = false;
+      promise = Promise.resolve()
+        .then(task)
+        .finally(() => {
+          this.inFlight.delete(key);
+        });
+      this.inFlight.set(key, promise);
+      // Prevent unhandled rejection when all callers abort before settlement
+      promise.catch(() => {});
+    }
+
+    if (!signal) {
+      return { value: await promise, coalesced };
+    }
+
+    const value = await new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        cleanup();
+        reject(new RequestAbortedError());
+      };
+      const cleanup = () => {
+        signal.removeEventListener("abort", onAbort);
+      };
+
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (res) => {
+          cleanup();
+          resolve(res);
+        },
+        (err) => {
+          cleanup();
+          reject(err);
+        },
+      );
+    });
+
+    return { value, coalesced };
   }
 }
 
@@ -180,8 +265,18 @@ export function shouldTriggerLocalFallback({
     }
   }
 
-  // Trigger B: COS response exceeds size threshold
-  if (contentLengthHeader) {
+  // Trigger B: COS response exceeds size threshold.
+  // Skip if COS already returned the target lossy web format (e.g. webp/avif/jpeg):
+  // re-encoding an already-compressed image at the same format & quality wastes CPU/RAM
+  // and often produces an even larger output.
+  const targetFormat = (params.format || DEFAULT_FALLBACK_FORMAT).toLowerCase();
+  const targetMime = FORMAT_TO_MIME[targetFormat];
+  const alreadyTargetCompressedFormat =
+    targetMime !== undefined &&
+    normalizedMime === targetMime &&
+    ALREADY_COMPRESSED_MIMES.has(normalizedMime);
+
+  if (!alreadyTargetCompressedFormat && contentLengthHeader) {
     const contentLength = Number(contentLengthHeader);
     if (Number.isFinite(contentLength) && contentLength > sizeThresholdBytes) {
       return { shouldFallback: true, reason: "size-threshold" };
@@ -231,8 +326,28 @@ export async function compressImageLocally(
   options: {
     defaultQuality: number;
     fallbackFormat?: string;
+    maxInputPixels?: number;
   },
-): Promise<{ buffer: Buffer; contentType: string }> {
+): Promise<{
+  buffer: Buffer;
+  contentType: string;
+  inputWidth?: number;
+  inputHeight?: number;
+}> {
+  const maxInputPixels =
+    options.maxInputPixels ?? DEFAULT_FALLBACK_MAX_INPUT_PIXELS;
+
+  const meta = await sharp(input, { limitInputPixels: false }).metadata();
+  const inputWidth = meta.width;
+  const inputHeight = meta.height;
+  if (inputWidth && inputHeight && inputWidth * inputHeight > maxInputPixels) {
+    throw new InputPixelsTooLargeError(
+      `Input image dimensions (${inputWidth}x${inputHeight}) exceed pixel limit (${maxInputPixels}).`,
+      inputWidth,
+      inputHeight,
+    );
+  }
+
   const targetFormat = (
     params.format ||
     options.fallbackFormat ||
@@ -251,6 +366,8 @@ export async function compressImageLocally(
   let pipeline = sharp(input, {
     failOn: "error",
     animated: preserveAnimation,
+    limitInputPixels: maxInputPixels,
+    sequentialRead: true,
   }).rotate();
 
   const width = params.width ? Number(params.width) : undefined;
@@ -318,5 +435,5 @@ export async function compressImageLocally(
   }
 
   const buffer = await pipeline.toBuffer();
-  return { buffer, contentType };
+  return { buffer, contentType, inputWidth, inputHeight };
 }

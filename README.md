@@ -25,8 +25,22 @@ docker run -d \
   -e COS_SECRET_KEY=your-cos-secret-key \
   -e SENTRY_DSN=your-sentry-dsn \
   -e DEFAULT_FORMAT=jpg \
+  -e ALLOW_PAID_FEATURES=true \
+  -e PORT=3000 \
   paiji/qcloud-cos-image-proxy:latest
 ```
+
+### 环境变量说明
+
+| 变量 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `BUCKET_URL` | 是 | - | COS 存储桶域名（仅主机名，不含 `https://`） |
+| `COS_SECRET_ID` | 是 | - | 腾讯云 COS SecretId（建议仅授予目标桶只读 `GetObject` 权限） |
+| `COS_SECRET_KEY` | 是 | - | 腾讯云 COS SecretKey |
+| `DEFAULT_FORMAT` | 否 | - | 默认输出图片格式（Docker 镜像默认为 `jpg`） |
+| `ALLOW_PAID_FEATURES` | 否 | `true` | 设为 `false` 时禁用付费功能（`q=auto` 极智压缩及 `avif`/`heif`/`heic`/`tif`/`tiff`/`bmp` 等格式），仅允许免费基础格式 `jpg`/`jpeg`/`png`/`gif`/`webp` |
+| `PORT` | 否 | `3000` | 服务监听端口 |
+| `SENTRY_DSN` | 否 | - | Sentry DSN |
 
 ## 使用说明
 

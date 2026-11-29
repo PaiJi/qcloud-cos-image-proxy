@@ -6,17 +6,78 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { requestId } from "hono/request-id";
 import { HTTPException } from "hono/http-exception";
-import { env } from "hono/adapter";
-import { buildURL, fetchCOSObject } from "./polyfills/cos.ts";
+import {
+  buildCOSQuery,
+  fetchCOSObject,
+  parseImageParams,
+  validatePathname,
+} from "./polyfills/cos.ts";
+import {
+  ALL_OUTPUT_FORMAT_SET,
+  FREE_OUTPUT_FORMAT_SET,
+} from "./const/image.ts";
 
-import type { NodeJSEnv } from "./types/env.ts";
 import type COS from "cos-nodejs-sdk-v5";
 
 import packageJson from "../package.json" with { type: "json" };
 
 const { version } = packageJson;
 
-const DEFAULT_FORMAT = process.env.DEFAULT_FORMAT || null;
+function validateStartupConfig() {
+  const requiredVars = [
+    "BUCKET_URL",
+    "COS_SECRET_ID",
+    "COS_SECRET_KEY",
+  ] as const;
+  const missing = requiredVars.filter((key) => !process.env[key]?.trim());
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required environment variables: ${missing.join(", ")}`
+    );
+  }
+
+  const bucketUrl = process.env.BUCKET_URL!.trim();
+  if (
+    bucketUrl.includes("://") ||
+    bucketUrl.includes("/") ||
+    /\s/.test(bucketUrl)
+  ) {
+    throw new Error(
+      `Invalid BUCKET_URL '${bucketUrl}': expected hostname only (e.g. 'bucket-123456.cos.ap-shanghai.myqcloud.com').`
+    );
+  }
+
+  const allowPaidFeatures =
+    process.env.ALLOW_PAID_FEATURES?.toLowerCase() !== "false";
+
+  const rawDefaultFormat = process.env.DEFAULT_FORMAT?.trim().toLowerCase();
+  const defaultFormat = rawDefaultFormat || null;
+  if (defaultFormat) {
+    const allowedFormats = allowPaidFeatures
+      ? ALL_OUTPUT_FORMAT_SET
+      : FREE_OUTPUT_FORMAT_SET;
+    if (!allowedFormats.has(defaultFormat)) {
+      throw new Error(
+        `Invalid or disallowed DEFAULT_FORMAT '${defaultFormat}' (ALLOW_PAID_FEATURES=${allowPaidFeatures}).`
+      );
+    }
+  }
+
+  const rawPort = process.env.PORT?.trim();
+  const port = rawPort ? Number(rawPort) : 3000;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid PORT '${rawPort}': must be an integer 1..65535.`);
+  }
+
+  return {
+    bucketUrl,
+    allowPaidFeatures,
+    defaultFormat,
+    port,
+  };
+}
+
+const config = validateStartupConfig();
 
 const app = new Hono();
 
@@ -46,52 +107,43 @@ app.get("/health", (c) => {
 });
 
 app.get("*", async (c) => {
-  const { BUCKET_URL } = env<NodeJSEnv>(c);
-
   const originUrl = new URL(c.req.url);
   const originPathname = originUrl.pathname;
-  const originFullPath = `${originPathname}${originUrl.search}`;
 
-  const width = originUrl.searchParams.get("w");
-  const height = originUrl.searchParams.get("h");
-  const quality = originUrl.searchParams.get("q");
-  const format = originUrl.searchParams.get("f") || DEFAULT_FORMAT;
-  const dependOn = originUrl.searchParams.get("dependOn") as
-    | "width"
-    | "height"
-    | undefined;
-
-  const isHaveParams = width || height || quality || format;
-  //Disallow access folder.
-  const isFile = originUrl.pathname.split(".").pop() || "";
-
-  if (!isFile) {
+  const pathValidation = validatePathname(originPathname);
+  if (!pathValidation.ok) {
     return c.notFound();
   }
 
-  if (isHaveParams) {
-    const cosPathname = buildURL({
-      url: originUrl,
-      format,
-      width,
-      height,
-      dependOn,
-      quality,
-    });
-    return fetchCOSObject(
-      `https://${BUCKET_URL}${cosPathname}`,
-      c.req.method as COS.Method,
-      originPathname,
-      c
+  const parsedParams = parseImageParams(originUrl.searchParams, {
+    defaultFormat: config.defaultFormat,
+    allowPaidFeatures: config.allowPaidFeatures,
+  });
+  if (!parsedParams.ok) {
+    return c.json(
+      {
+        message: parsedParams.error,
+        requestId: c.get("requestId"),
+        version,
+      },
+      400
     );
   }
 
-  return fetchCOSObject(
-    `https://${BUCKET_URL}${originPathname}`,
-    c.req.method as COS.Method,
-    originPathname,
-    c
-  );
+  const { queryString, queryRecord } = buildCOSQuery(parsedParams.params);
+  const upstreamUrl = queryString
+    ? `https://${config.bucketUrl}${originPathname}?${queryString}`
+    : `https://${config.bucketUrl}${originPathname}`;
+
+  return fetchCOSObject({
+    url: upstreamUrl,
+    method: c.req.method as COS.Method,
+    objectKey: pathValidation.decodedPathname,
+    queryRecord,
+    ext: pathValidation.ext,
+    version,
+    c,
+  });
 });
 
 app.notFound((c) => {
@@ -113,16 +165,22 @@ app.onError((err, c) => {
   if (err instanceof HTTPException) {
     return err.getResponse();
   }
-  // Or just report errors which are not instances of HTTPException
-  // Sentry.captureException(err);
   return c.json({ error: "Internal server error" }, 500);
 });
 
-const port = 3000;
+console.log(`Qcloud COS image proxy is running on port ${config.port}`);
 
-console.log(`Qcloud COS image proxy is running on port ${port}`);
-
-serve({
+const server = serve({
   fetch: app.fetch,
-  port,
+  port: config.port,
 });
+
+function shutdown(signal: string) {
+  console.log(`Received ${signal}, shutting down gracefully...`);
+  server.close(() => {
+    process.exit(0);
+  });
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
